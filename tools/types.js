@@ -1,0 +1,5 @@
+// for every field of a thing: where it is set, in which files, merged types of all levels
+const fs=require('fs'),T={};for(const l of[1,3,5,6,7,9,11]){const s=fs.readFileSync(__dirname+'/../out/f'+l,'utf8');const i=s.indexOf('## ENT\n');if(i<0)continue;for(const p of s.slice(i+7).split('\n')[0].split('  ')){const k=p.indexOf(':');(T[p.slice(0,k)]=T[p.slice(0,k)]||new Set);p.slice(k+1).split('|').forEach(x=>T[p.slice(0,k)].add(x[0]==="'"?'str':x[0]==='['?x.replace(/\d+$/,''):x))}}
+const F=['play','foes','props','powers','hero','scenes','bits','arena','titans','vortex'],src={};for(const f of F)src[f]=fs.readFileSync(__dirname+'/../js/'+f+'.js','utf8');
+const names=new Set(Object.keys(T));for(const f of F)for(const m of src[f].matchAll(/\b(?:e|q|b|c|t|n|me|k|s)\.([a-z]\w*)\b(?!\()/g))names.add(m[1]);
+for(const n of[...names].sort()){const w=F.filter(f=>new RegExp('[.{ ,]'+n+'\\b').test(src[f]));console.log(n+': '+(T[n]?[...T[n]].join('|'):'?')+'  '+w.join(' ')+(F.some(f=>new RegExp('\\.'+n+' [!=]== undefined').test(src[f]))?' UNDEF':''))}

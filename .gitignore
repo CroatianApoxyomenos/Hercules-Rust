@@ -1,0 +1,19 @@
+# files of the original game and what is made from them: never publish
+*.FS
+*.DLL
+*.WAV
+*.ETV
+*.avi
+*.img
+*.bin
+*.cue
+data/
+data-hd/
+films/
+payload/
+out/
+# the private installer packs those files
+installer.iss
+target/
+dist/
+*.exe

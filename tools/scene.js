@@ -1,0 +1,10 @@
+// draws random scenes: node tools/scene.js LEVEL COUNT ; compare with the program `scene`
+const fs=require('fs'),H=require('../js/herc.js'),G=require('../js/engine.js'),P=__dirname+'/../payload/',[,,l,n]=process.argv.map(Number);let s=12345;const R=m=>{s=(Math.imul(s,1103515245)+12345)&0x7fffffff;return Math.floor((s>>8)%65536/65536*m)};
+const ar=new H.Archive(fs.readFileSync(P+'HERCULES.FS')),t=new G.Tables(fs.readFileSync(P+'ENG1.DLL')),d='O:\\'+H.LEVELS[l]+'\\',m=new H.GameMap(ar.get(d+'MAP_PSX.BIN')),pal=new H.Palette(ar.get(d+'MAP_PSX.CIF')),r=new H.Renderer(m,pal,l),A=m.areas[0];
+const banks=[];for(let i=1;i<90&&banks.length<12;i++){const p=t.bankPath(i)+'\\ANIMPSX.BIN';if(ar.has(p)&&ar.get(p).length>8)banks.push(new H.Bank(ar.get(p)))}
+const hash=a=>{let h=0x811c9dc5;for(const c of a)h=Math.imul(h^c,0x01000193);return h>>>0};
+for(let k=0;k<n;k++){const x=160+R(A.w*64-320),y=124+R(Math.max(1,A.h*64-188)),z=R(A.rows*128),f=()=>R(2)?R(512)-256:R(4096)/4-512;r.tint=R(256);r.dusk=R(3)?128:R(129);r.torn=!!R(2);
+ r.begin({x,y,z:z-320+R(3)*16,h:320,cx:160,cy:[128,160,96][R(3)],py:y+R(200),pz:z});if(R(2))m.animate(R(64));if(R(2))m.slide(R(3),R(5)-2,R(5)-2);if(l<6)G.Game.prototype.sky.call({map:m,r},R(900),R(200),0,320,240);r.world();
+ for(let j=R(12);j--;){const b=banks[R(banks.length)],fr=b.frame(R(b.count)+1),X=x+R(400)-200,Y=y+R(240)-80,Z=z+R(500)-200+R(4)/4,mir=!!R(2),size=R(2)?1:R(768)/256,mix=R(2)?undefined:R(4),o={};if(!R(3))o.sy=R(600)/256;if(!R(3))o.ang=R(1024);if(!R(4))o.glow=R(300);if(!R(4))o.flat=[f(),f()];if(!R(4)){o.cut=R(60);o.above=!!R(2)}if(!R(5))o.off=[f(),f(),f()];if(!R(6))o.deep=R(20)-10;if(!R(8))o.lit=R(200);r.sprite(fr,X,Y,Z,mir,size,mix,o)}
+ for(let j=R(6);j--;){const M=m.model(R(m.nModels)+1),M2=R(3)?null:m.model(R(m.nModels)+1),e={x:x+R(400)-200,y:y+R(240)-80,z:z+R(300)-100,ax:f(),ay:f(),az:f(),size:R(2)?1:R(512)/256,mirror:!!R(2),mean:!!R(2),wheel:!R(3)};if(!R(3))e.glow=R(300);const kk=R(257)/256;if(R(2))r.solid(M,e,M2,kk);else{const {mirror}=e;r.model(M,e.x,e.y,e.z,mirror,R(100)/50,Object.assign(e,{M2,k:M2?kk:0}))}}
+ console.log(k,hash(r.end()))}

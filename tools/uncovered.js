@@ -1,0 +1,4 @@
+// parts of menu.js and audio.js that no run with NODE_V8_COVERAGE=out/cov executed: node tools/uncovered.js
+const fs=require('fs'),D=__dirname+'/../out/cov/';for(const f of['menu.js','audio.js']){let src=fs.readFileSync(__dirname+'/../js/'+f,'utf8');const hit=new Uint8Array(src.length);
+ for(const j of fs.readdirSync(D)){for(const s of JSON.parse(fs.readFileSync(D+j)).result){if(!s.url.endsWith('/js/'+f))continue;const m=new Int32Array(src.length).fill(-1);for(const fn of s.functions)for(const r of fn.ranges)m.fill(r.count,r.startOffset,r.endOffset);for(let i=0;i<m.length;i++)if(m[i]>0)hit[i]=1}}
+ for(let i=0;i<src.length;i++)if(!hit[i]){let e=i;while(e<src.length&&!hit[e])e++;const t=src.slice(i,e).trim();if(t.length>1)console.log(f+':'+src.slice(0,i).split('\n').length+': ['+src.slice(Math.max(0,i-50),i).replace(/\n/g,' ')+'] '+t.slice(0,170).replace(/\n/g,' '));i=e}}

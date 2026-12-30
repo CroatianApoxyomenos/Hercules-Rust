@@ -1,0 +1,3 @@
+// first differences of a walk, field by field: node tools/menudiff.js NAME [COUNT]
+const fs=require('fs'),[,,n,c=5]=process.argv,rd=e=>fs.readFileSync(__dirname+'/../out/'+n+e,'utf8').split('\n'),a=rd('.js'),b=rd('.rs'),F='n picture random kind level pause difficulty lives continues mode flags atMenu note speech sounds master voices log'.split(' ');let k=0;
+a.forEach((x,i)=>{if(x!==b[i]&&k++<c){const p=x.split('|'),q=(b[i]||'').split('|');console.log('line',i+1,p[3],p[4]);p.forEach((v,j)=>{if(v!==q[j])console.log('  '+F[j]+'\n    js   '+v.slice(0,300)+'\n    rust '+(q[j]||'').slice(0,300))})}});

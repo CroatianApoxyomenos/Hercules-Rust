@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Hercules in Rust</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b2a63"/>
+      <stop offset="1" stop-color="#1a1433"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="url(#bg)"/>
+  <!-- a Greek column, broken by a bolt -->
+  <g fill="#e9e2d0">
+    <rect x="56" y="40" width="144" height="20" rx="6"/>
+    <rect x="70" y="66" width="116" height="12" rx="4"/>
+    <rect x="80" y="84" width="96" height="100"/>
+    <rect x="70" y="190" width="116" height="12" rx="4"/>
+    <rect x="56" y="208" width="144" height="20" rx="6"/>
+  </g>
+  <g fill="#b9ae95">
+    <rect x="96" y="84" width="8" height="100"/>
+    <rect x="124" y="84" width="8" height="100"/>
+    <rect x="152" y="84" width="8" height="100"/>
+  </g>
+  <path d="M150 26 88 142h34l-18 92 72-120h-36z" fill="#f5a623" stroke="#1a1433" stroke-width="7" stroke-linejoin="round"/>
+</svg>

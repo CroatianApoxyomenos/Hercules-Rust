@@ -1,0 +1,6 @@
+const fs=require('fs'),V=require('../js/vortex.js').Play.prototype,F=['engine','play','foes','props','powers','hero','scenes','bits','arena','titans','vortex'],src={};for(const f of F)src[f]=fs.readFileSync(__dirname+'/../js/'+f+'.js','utf8').replace(/\r/g,'');
+const def={};for(const f of F)for(const m of src[f].matchAll(/^  (?:get )?([a-zA-Z_$][\w$]*)\((.*?)\) \{/gm))if(m[1]!=='constructor'&&!['if','for','while','switch'].includes(m[1]))(def[m[1]]=def[m[1]]||[]).push([f,m[2]]);
+const use={};for(const f of F)for(const m of src[f].matchAll(/(?:this|super|g|self)\.([a-zA-Z_$][\w$]*)\(/g))(use[m[1]]=use[m[1]]||{})[f]=((use[m[1]]||{})[f]||0)+1;
+const ais=new Set;for(const f of F)for(const m of src[f].matchAll(/\bai: '(\w+)'|\.ai = '(\w+)'/g))ais.add(m[1]||m[2]);
+for(const f of F){console.log('## '+f+' ('+Object.keys(def).filter(n=>def[n].at(-1)[0]===f).length+' methods, '+src[f].length+' chars)');for(const n in def){const at=def[n].map(d=>d[0]);if(at.at(-1)!==f)continue;const o=Object.keys(use[n]||{}).filter(x=>x!==f);if(o.length||at.length>1)console.log('  '+n+'('+def[n].at(-1)[1]+') <- '+o.join(' ')+(at.length>1?'  [also in '+at.slice(0,-1)+']':''))}}
+console.log('AI: '+[...ais].map(a=>a+':'+(def[a]||[['?']]).at(-1)[0]).join(' '));
