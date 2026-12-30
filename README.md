@@ -48,7 +48,7 @@ You need the files `HERCULES.FS`, `ENG1.DLL`, `ENG3.DLL` and `TITLE.DLL` from yo
 
 1. Download `Hercules-Rust-<version>-setup.exe` from the [Releases page](https://github.com/CroatianApoxyomenos/Hercules-Rust/releases).
 2. Run it. It needs no administrator rights.
-3. When it asks, choose the folder with the files of your game. It copies them next to the program.
+3. When it asks, choose `HERCULES.FS` in the folder of your game. It copies the four files next to the program.
 
 You can also leave that empty and copy the four files next to `hercules.exe` later.
 

@@ -44,20 +44,21 @@ Name: {userdesktop}\Hercules in Rust; Filename: {app}\hercules.exe; Tasks: deskt
 Filename: {app}\hercules.exe; Description: "Play"; Flags: nowait postinstall skipifsilent
 
 [Code]
-var Page: TInputDirWizardPage;
+var Page: TInputFileWizardPage;
 
 procedure InitializeWizard;
 begin
-  Page := CreateInputDirPage(wpSelectDir, 'Your copy of the game', 'Where are the files of the original game?',
-    'This installer does not contain the game. Choose the folder of your own copy, with HERCULES.FS, ENG1.DLL, ENG3.DLL and TITLE.DLL; they are copied next to the program.' + #13#10#13#10 +
-    'You can also leave this empty and copy the files yourself later.', False, '');
-  Page.Add('');
-  Page.Values[0] := ExpandConstant('{param:GAMEDIR|}');
+  // a page for a file, as one for a folder does not accept an empty field
+  Page := CreateInputFilePage(wpSelectDir, 'Your copy of the game', 'Where are the files of the original game?',
+    'This installer does not contain the game. Choose HERCULES.FS in the folder of your own copy; ENG1.DLL, ENG3.DLL and TITLE.DLL must be beside it. They are copied next to the program.' + #13#10#13#10 +
+    'You can also leave this empty and copy the files yourself later.');
+  Page.Add('HERCULES.FS of your game:', 'HERCULES.FS|HERCULES.FS', '.FS');
+  Page.Values[0] := ExpandConstant('{param:GAMEFILE|}');
 end;
 
 function Game(Param: String): String;
 begin
-  Result := RemoveBackslashUnlessRoot(Page.Values[0]);
+  Result := RemoveBackslashUnlessRoot(ExtractFileDir(Page.Values[0]));
 end;
 
 function HasGame: Boolean;
@@ -67,7 +68,7 @@ end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
-  Result := (CurPageID <> Page.ID) or (Game('') = '') or HasGame;
+  Result := (CurPageID <> Page.ID) or (Page.Values[0] = '') or HasGame;
   if not Result then
-    MsgBox('HERCULES.FS, ENG1.DLL or TITLE.DLL is not in this folder. Choose another one, or leave the field empty.', mbError, MB_OK);
+    MsgBox('HERCULES.FS, ENG1.DLL or TITLE.DLL is not in the folder of this file. Choose another one, or leave the field empty.', mbError, MB_OK);
 end;
