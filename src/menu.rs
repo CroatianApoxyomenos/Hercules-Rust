@@ -35,8 +35,8 @@ pub const KEYS: [(&str, &str); 9] = [("up", "ArrowUp"), ("down", "ArrowDown"), (
 pub const PADS: [&str; 6] = ["sword", "jump", "punch", "charge", "weapon", "start"];
 /// keys: in the order of KEYS; pad: buttons as bits, in the order of PADS
 #[derive(Clone, Debug, PartialEq)]
-pub struct Settings { pub unlocked: [i32; 3], pub difficulty: i32, pub lives: i32, pub music: bool, pub sfx: bool, pub volume: i32, pub keys_on: bool, pub keys: [String; 9], pub pad: Option<[u32; 6]>, pub joy: i32, pub hd: bool }
-impl Default for Settings { fn default() -> Self { Settings { unlocked: [1; 3], difficulty: 1, lives: 3, music: true, sfx: true, volume: 0x3fff, keys_on: true, keys: KEYS.map(|k| k.1.into()), pad: None, joy: 0, hd: true } } }
+pub struct Settings { pub unlocked: [i32; 3], pub difficulty: i32, pub lives: i32, pub music: bool, pub sfx: bool, pub volume: i32, pub keys_on: bool, pub keys: [String; 9], pub pad: Option<[u32; 6]>, pub joy: i32, pub hd: bool, /** every level can be chosen in the F3 list */ pub all_levels: bool, /** folder in `mods` that is on; empty: none */ pub extra: String }
+impl Default for Settings { fn default() -> Self { Settings { unlocked: [1; 3], difficulty: 1, lives: 3, music: true, sfx: true, volume: 0x3fff, keys_on: true, keys: KEYS.map(|k| k.1.into()), pad: None, joy: 0, hd: true, all_levels: false, extra: String::new() } } }
 
 enum Json { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<Json>), Obj(HashMap<String, Json>) }
 struct Reader<'a> { s: &'a [u8], i: usize }
@@ -88,16 +88,18 @@ impl Settings {
         let mut d = Settings::default(); for (o, v) in d.unlocked.iter_mut().zip(u) { *o = v.whole(1.0, 11.0)? as i32; }
         for (n, o) in KEYS.iter().zip(&mut d.keys) { let Json::Str(s) = c.get("keys")?.get(n.0)? else { return None }; if s.len() > 24 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) { return None; } *o = s.clone(); }
         d.pad = match c.get("pad")? { Json::Null => None, p => { let mut m = [0; 6]; for (n, o) in PADS.iter().zip(&mut m) { *o = p.get(n)?.whole(0.0, 0xffffffffu32 as f64)? as u32; } Some(m) } };
-        d.hd = c.get("hd").and_then(Json::flag).unwrap_or(true);
+        d.hd = c.get("hd").and_then(Json::flag).unwrap_or(true); d.all_levels = c.get("allLevels").and_then(Json::flag).unwrap_or(false); if let Some(Json::Str(s)) = c.get("mod") { if mod_name(s) { d.extra = s.clone(); } }
         d.joy = match c.get("joy") { None | Some(Json::Null | Json::Bool(false)) => 0, Some(Json::Str(s)) if s.is_empty() => 0, Some(v) => v.whole(0.0, 15.0)? as i32 };
         Some(Settings { difficulty: whole("difficulty", 0, 2)?, lives: whole("lives", 2, 4)?, volume: whole("volume", 0, 0x3fff)?, music: flag("music")?, sfx: flag("sfx")?, keys_on: flag("keysOn")?, ..d })
     }
     pub fn text(&self) -> String {
         let row = |l: Vec<String>| l.join(","); let u = row(self.unlocked.iter().map(|v| v.to_string()).collect()); let k = row(KEYS.iter().zip(&self.keys).map(|(n, v)| format!("\"{}\":\"{v}\"", n.0)).collect());
         let p = self.pad.map_or("null".into(), |p| format!("{{{}}}", row(PADS.iter().zip(p).map(|(n, v)| format!("\"{n}\":{v}")).collect())));
-        format!("{{\"unlocked\":[{u}],\"difficulty\":{},\"lives\":{},\"music\":{},\"sfx\":{},\"volume\":{},\"keysOn\":{},\"keys\":{{{k}}},\"pad\":{p},\"joy\":{}{}}}", self.difficulty, self.lives, self.music, self.sfx, self.volume, self.keys_on, self.joy, if self.hd { "" } else { ",\"hd\":false" })
+        format!("{{\"unlocked\":[{u}],\"difficulty\":{},\"lives\":{},\"music\":{},\"sfx\":{},\"volume\":{},\"keysOn\":{},\"keys\":{{{k}}},\"pad\":{p},\"joy\":{}{}{}{}}}", self.difficulty, self.lives, self.music, self.sfx, self.volume, self.keys_on, self.joy, if self.hd { "" } else { ",\"hd\":false" }, if self.all_levels { ",\"allLevels\":true" } else { "" }, if self.extra.is_empty() { String::new() } else { format!(",\"mod\":\"{}\"", self.extra) })
     }
 }
+/// A name that can be a folder in `mods`: not a way to another place, and safe to write into the settings
+pub fn mod_name(s: &str) -> bool { !s.is_empty() && s != "." && s != ".." && !s.chars().any(|c| c.is_control() || "\"\\/:".contains(c)) }
 /// 00407aa0 and 00407e90: combinations of three buttons first, and each button serves only one action
 pub fn pad_actions(mut held: u32, map: &[u32; 6]) -> [bool; 6] { let mut k = [false; 6]; for n in (1..4).rev() { for a in 0..6 { let m = map[a]; if m.count_ones() == n && held & m == m { k[a] = true; held &= !m; } } } k }
 
@@ -536,12 +538,12 @@ pub struct Reel { pub n: i32, pub ends: Ends, pub chain: bool }
 pub type Levels = Box<dyn Fn(&Files, i32, i32) -> Res<Box<dyn Level>>>;
 /// Title_FlowController (100164b0) and the shell around the levels: pause, demos, lives, continues, difficulty.
 /// mode: 1 a demo has run, 3 the levels follow each other without a tally (cheat 104 and 105). have: the levels that can be made; others are passed over. scene: another number for every new screen or level
-pub struct Flow { pub files: Files, pub levels: Levels, pub have: Vec<i32>, pub config: Settings, pub save: Box<dyn Fn(&Settings)>, pub sounds: Vec<Sfx>, pub speech: i32, pub play: Option<Box<dyn Level>>, pub screen: Option<Box<dyn Screen>>, /** EXIT was chosen */ pub quit: bool, pub scene: u32, pub note: String, pub panel: Bytes, pub flags: u32, pub cheat_mode: i32, pub mode: i32, next_card: usize, menu_at: i32, demo_next: u32, pub restart: i32, pub continues: i32, line: i32, pub pause: i32, was: Keys, pub difficulty: i32, pub lives: i32, full: i32, pub level: i32, last_code: Option<[i32; 4]>, next_code: [i32; 4], age: i32, tape: Option<Bytes>, at: i32, ended: bool, pub dark: i32, dim: i32, pub quick: bool, clock: i32, visited: bool, /** the films there are */ pub films: Vec<i32>, /** what is shown before the next tick */ pub reels: std::collections::VecDeque<Reel>, /** pictures and colours of the vases, for the windows */ pub vases: Option<(Bank, Bytes)>, /** vases taken in this level, as bits; set when it is paused */ pub found: i32 }
+pub struct Flow { pub files: Files, pub levels: Levels, pub have: Vec<i32>, pub config: Settings, pub save: Box<dyn Fn(&Settings)>, pub sounds: Vec<Sfx>, pub speech: i32, pub play: Option<Box<dyn Level>>, pub screen: Option<Box<dyn Screen>>, /** EXIT was chosen */ pub quit: bool, pub scene: u32, pub note: String, pub panel: Bytes, pub flags: u32, pub cheat_mode: i32, pub mode: i32, next_card: usize, menu_at: i32, demo_next: u32, pub restart: i32, pub continues: i32, line: i32, pub pause: i32, was: Keys, pub difficulty: i32, pub lives: i32, full: i32, pub level: i32, last_code: Option<[i32; 4]>, next_code: [i32; 4], age: i32, tape: Option<Bytes>, at: i32, ended: bool, pub dark: i32, dim: i32, pub quick: bool, clock: i32, visited: bool, /** the films there are */ pub films: Vec<i32>, /** what is shown before the next tick */ pub reels: std::collections::VecDeque<Reel>, /** pictures and colours of the vases, for the windows */ pub vases: Option<(Bank, Bytes)>, /** vases taken in this level, as bits; set when it is paused */ pub found: i32, /** the folders in `mods` */ pub mods: Vec<String> }
 impl Flow {
     pub fn new(files: Files, levels: Levels, config: Settings, save: Box<dyn Fn(&Settings)>) -> Res<Flow> {
         let panel = files.arc.get("M:\\LANGUAGE\\SRCLANG\\STPANEL1.DAT")?;
         let vases = Base::load(&files, "TALLY", "TALLYUP").ok().and_then(|(p, b)| Some((b?, p.rgb.clone())));
-        let mut f = Flow { levels, have: files.plan.stages.iter().map(|s| s.level).collect(), files, config, save, sounds: vec![], speech: 0, play: None, screen: None, quit: false, scene: 0, note: String::new(), panel, flags: 0, cheat_mode: 0, mode: 0, next_card: 0, menu_at: 0, demo_next: 0, restart: 0, continues: 0, line: 0, pause: 0, was: Keys::default(), difficulty: 0, lives: 0, full: 0, level: 0, last_code: None, next_code: [0; 4], age: 0, tape: None, at: 0, ended: false, dark: 0, dim: 0, quick: false, clock: 0, visited: false, films: vec![], reels: Default::default(), vases, found: 0 };
+        let mut f = Flow { levels, have: files.plan.stages.iter().map(|s| s.level).collect(), files, config, save, sounds: vec![], speech: 0, play: None, screen: None, quit: false, scene: 0, note: String::new(), panel, flags: 0, cheat_mode: 0, mode: 0, next_card: 0, menu_at: 0, demo_next: 0, restart: 0, continues: 0, line: 0, pause: 0, was: Keys::default(), difficulty: 0, lives: 0, full: 0, level: 0, last_code: None, next_code: [0; 4], age: 0, tape: None, at: 0, ended: false, dark: 0, dim: 0, quick: false, clock: 0, visited: false, films: vec![], reels: Default::default(), vases, found: 0, mods: vec![] };
         f.settle(); let s = Menu::new(&mut f, false)?; f.show(s); Ok(f)
     }
     fn sfx(&mut self, id: i32) { self.sounds.push(Sfx { id, at: None, from: None }); }
@@ -560,6 +562,8 @@ impl Flow {
     pub fn at_menu(&self) -> bool { self.screen.as_ref().is_some_and(|s| s.base().kind == Kind::Menu && s.base().out.is_none()) }
     pub(crate) fn fades(&self) -> bool { self.dim < 0 || self.dim == 0 && self.dark == 0 } // counts only while a level runs
     pub fn demo(&self) -> bool { self.play.is_some() && self.tape.is_some() }
+    /// A level can be chosen once it has been reached at the difficulty that is set, or when the settings open all that this difficulty has
+    pub fn open(&self, l: i32) -> bool { let (c, p) = (&self.config, &self.files.plan); self.has(l) && (c.unlocked[c.difficulty as usize] >= l || c.all_levels && p.pos(l).is_some_and(|i| i < p.len(c.difficulty))) }
     fn has(&self, l: i32) -> bool { self.have.contains(&l) }
     fn unlock(&mut self, level: i32) { let was = self.config.unlocked; let u = &mut self.config.unlocked; for d in 0..=self.difficulty as usize { u[d] = u[d].max(level); } u[0] = u[0].min(9); if *u != was { (self.save)(&self.config); } } // Config_UnlockLevel
     // ---- films: numbers and order of 100164b0 ----

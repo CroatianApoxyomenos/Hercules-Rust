@@ -2,6 +2,7 @@
 use crate::data::*;
 use crate::menu::{Files, TITLE};
 use crate::plan::{Plan, TEXT};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -62,14 +63,14 @@ const HEAD: usize = 0x312; // 18 bytes and 256 colours, blue first
 /// One line of frames.txt and of tiles.txt. at: place of the upper left corner of the PNG; tiles: x, y, w, h, u, v and the size of a new piece of texture, 0 0 = the one before
 struct Row { at: [i32; 2], ox: i32, oy: i32, edge: [i32; 4], boxes: Vec<[i32; 6]>, tiles: Vec<[i32; 8]> }
 /// A folder with a PNG for every picture of a character
-pub struct Sheet { dir: PathBuf, rgb: Vec<u8>, may: fn(u8) -> bool, rows: HashMap<i32, Row>, said: Said }
+pub struct Sheet { dirs: Vec<PathBuf>, rgb: Vec<u8>, may: fn(u8) -> bool, rows: HashMap<i32, Row>, said: Said }
 fn ints(s: &str, sep: char) -> Option<Vec<i32>> { s.split(sep).filter(|w| !w.is_empty()).map(|w| w.trim().parse().ok()).collect() }
 impl Sheet {
-    fn open(dir: PathBuf, rgb: Vec<u8>, may: fn(u8) -> bool, said: Said) -> Res<Sheet> {
-        let file = dir.join("frames.txt"); let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?; let mut rows = HashMap::new();
+    fn open(dirs: Vec<PathBuf>, rgb: Vec<u8>, may: fn(u8) -> bool, said: Said) -> Res<Sheet> {
+        let file = pick(&dirs, "frames.txt"); let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?; let mut rows = HashMap::new();
         for (n, line) in text.lines().enumerate() { let line = line.trim(); if line.is_empty() || line.starts_with('#') { continue; } let (k, r) = Self::row(line).ok_or_else(|| format!("{}, line {}: cannot be read", file.display(), n + 1))?; rows.insert(k, r); }
-        for line in std::fs::read_to_string(dir.join("tiles.txt")).unwrap_or_default().lines() { let mut w = line.split_whitespace(); if let Some(r) = w.next().and_then(|n| n.parse().ok()).and_then(|n: i32| rows.get_mut(&n)) { r.tiles = w.filter_map(|t| ints(t, ',')?.try_into().ok()).collect(); } }
-        Ok(Sheet { dir, rgb, may, rows, said })
+        for line in std::fs::read_to_string(pick(&dirs, "tiles.txt")).unwrap_or_default().lines() { let mut w = line.split_whitespace(); if let Some(r) = w.next().and_then(|n| n.parse().ok()).and_then(|n: i32| rows.get_mut(&n)) { r.tiles = w.filter_map(|t| ints(t, ',')?.try_into().ok()).collect(); } }
+        Ok(Sheet { dirs, rgb, may, rows, said })
     }
     fn row(line: &str) -> Option<(i32, Row)> {
         let mut r = Row { at: [0; 2], ox: 0, oy: 0, edge: [0; 4], boxes: vec![], tiles: vec![] }; let mut p = line.split('|'); let n = p.next()?.trim().parse().ok()?;
@@ -77,7 +78,7 @@ impl Sheet {
     }
     pub fn count(&self) -> i32 { self.rows.keys().copied().max().unwrap_or(0) }
     pub fn frame(&self, n: i32) -> Option<Frame> {
-        let r = self.rows.get(&n)?; let file = self.dir.join(format!("{n:04}.png")); let mut tiles = vec![];
+        let r = self.rows.get(&n)?; let file = pick(&self.dirs, &format!("{n:04}.png")); let mut tiles = vec![];
         if file.exists() || !r.tiles.is_empty() { let m = read_png(&file, &self.rgb, self.may).map_err(|e| self.said.borrow_mut().push(e)).ok()?; tiles = Self::cut(&m, r); }
         Some(Frame { tiles, boxes: r.boxes.clone(), ox: r.ox, oy: r.oy, edge: r.edge })
     }
@@ -126,25 +127,40 @@ pub type Things = Vec<Vec<[i32; 4]>>;
 
 fn put(file: &Path, b: impl AsRef<[u8]>) -> Res<()> { if let Some(d) = file.parent() { std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?; } std::fs::write(file, b).map_err(|e| format!("{}: {e}", file.display())) }
 
-/// The folder as the place where the files come from
-pub struct Folder { root: PathBuf, sounds: HashMap<i32, PathBuf>, pub said: Said }
+/// The first of these folders that has the file; the last one when none has it
+fn pick(l: &[PathBuf], p: &str) -> PathBuf { l.iter().map(|r| r.join(p)).find(|f| f.exists()).unwrap_or_else(|| l.last().map(|r| r.join(p)).unwrap_or_default()) }
+/// The folder as the place where the files come from. roots: the mod, when one is on, and `data`; draft: things of a level as the editor has them, not saved yet
+pub struct Folder { roots: RefCell<Vec<PathBuf>>, sounds: HashMap<i32, PathBuf>, pub said: Said, draft: RefCell<HashMap<String, Things>> }
 impl Folder {
-    pub fn new(root: &Path) -> Folder { let sounds = std::fs::read_dir(root.join("sounds")).into_iter().flatten().flatten().filter_map(|e| { let p = e.path(); if !p.extension()?.eq_ignore_ascii_case("wav") { return None; } let s = p.file_stem()?.to_str()?; Some((s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].parse().ok()?, p)) }).collect(); Folder { root: root.into(), sounds, said: Default::default() } }
-    fn read(&self, p: &str) -> Res<Vec<u8>> { let f = self.root.join(p); std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display())) }
+    pub fn new(root: &Path, extra: Option<&Path>) -> Folder { let sounds = [Some(root), extra].into_iter().flatten().flat_map(|r| std::fs::read_dir(r.join("sounds")).into_iter().flatten().flatten()).filter_map(|e| { let p = e.path(); if !p.extension()?.eq_ignore_ascii_case("wav") { return None; } let s = p.file_stem()?.to_str()?; Some((s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].parse().ok()?, p)) }).collect(); Folder { roots: RefCell::new(extra.into_iter().chain([root]).map(Path::to_path_buf).collect()), sounds, said: Default::default(), draft: Default::default() } }
+    fn at(&self, p: &str) -> PathBuf { pick(&self.roots.borrow(), p) }
+    /// The mod that is on
+    pub fn extra(&self) -> Option<PathBuf> { let r = self.roots.borrow(); if r.len() > 1 { r.first().cloned() } else { None } }
+    fn read(&self, p: &str) -> Res<Vec<u8>> { let f = self.at(p); std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display())) }
     fn colours(&self, map: &str) -> Res<Vec<u8>> { let mut b = self.read(&format!("maps/{map}/colours.cif"))?; b.resize(b.len().max(768), 0); b.truncate(768); Ok(b) }
-    pub fn has(&self, p: &str) -> bool { match place(p) { Some(Sprites(d)) => self.root.join(d).join("frames.txt").exists(), Some(Map(d)) => self.root.join(d).join("map.bin").exists(), Some(Picture(d) | Panel(d)) => self.root.join(d + ".png").exists(), Some(Colours(f) | Tones(f) | Music(f) | Raw(f)) => self.root.join(f).exists(), Some(Sound(n)) => self.sounds.contains_key(&n), None => false } }
+    pub fn has(&self, p: &str) -> bool { match place(p) { Some(Sprites(d)) => self.at(&(d + "/frames.txt")).exists(), Some(Map(d)) => self.at(&(d + "/map.bin")).exists(), Some(Picture(d) | Panel(d)) => self.at(&(d + ".png")).exists(), Some(Colours(f) | Tones(f) | Music(f) | Raw(f)) => self.at(&f).exists(), Some(Sound(n)) => self.sounds.contains_key(&n), None => false } }
     pub fn sound(&self, n: i32) -> Res<Wave> { let r = self.sounds.get(&n).ok_or_else(|| format!("There is no sound {n}")).and_then(|f| read_wav(f)); if let (Err(e), true) = (&r, self.sounds.contains_key(&n)) { self.said.borrow_mut().push(e.clone()); } r }
-    pub fn sheet(&self, p: &str) -> Res<Sheet> { let Some(Sprites(d)) = place(p) else { return Err(format!("Not in the folder data: {p}")) }; let (map, may) = paint(&d); let r = self.colours(map).and_then(|c| Sheet::open(self.root.join(&d), c, may, self.said.clone())); if let (Err(e), true) = (&r, self.has(p)) { self.said.borrow_mut().push(e.clone()); } r }
-    pub fn things(&self, dir: &str) -> Res<Things> { let mut l: Things = vec![]; let Some(Map(d)) = place(&format!("{dir}MAP_PSX.BIN")) else { return Err(dir.into()) }; let f = self.root.join(d).join("things.txt"); for r in table(&f)? { match r[..] { [_] => l.push(vec![]), [x, y, z, k] if !l.is_empty() => l.last_mut().unwrap().push([x, y, z, k]), _ => return Err(format!("{}: a line needs x, y, z and kind", f.display())) } } Ok(l) }
+    pub fn sheet(&self, p: &str) -> Res<Sheet> { let Some(Sprites(d)) = place(p) else { return Err(format!("Not in the folder data: {p}")) }; let (map, may) = paint(&d); let r = self.colours(map).and_then(|c| Sheet::open(self.roots.borrow().iter().map(|r| r.join(&d)).collect(), c, may, self.said.clone())); if let (Err(e), true) = (&r, self.has(p)) { self.said.borrow_mut().push(e.clone()); } r }
+    pub fn things(&self, dir: &str) -> Res<Things> { let Some(Map(d)) = place(&format!("{dir}MAP_PSX.BIN")) else { return Err(dir.into()) }; if let Some(l) = self.draft.borrow().get(&d) { return Ok(l.clone()); } self.saved(dir) }
+    fn load(f: &Path) -> Res<Things> { let mut l: Things = vec![]; for r in table(f)? { match r[..] { [_] => l.push(vec![]), [x, y, z, k] if !l.is_empty() => l.last_mut().unwrap().push([x, y, z, k]), _ => return Err(format!("{}: a line needs x, y, z and kind", f.display())) } } Ok(l) }
+    /// The things of a map as they are in the file
+    pub fn saved(&self, dir: &str) -> Res<Things> { let Some(Map(d)) = place(&format!("{dir}MAP_PSX.BIN")) else { return Err(dir.into()) }; Self::load(&self.at(&(d + "/things.txt"))) }
+    /// Things of a map that count from now on instead of those in the file; None: those in the file
+    pub fn sketch(&self, dir: &str, l: Option<Things>) { let Some(Map(d)) = place(&format!("{dir}MAP_PSX.BIN")) else { return }; match l { Some(l) => self.draft.borrow_mut().insert(d, l), None => self.draft.borrow_mut().remove(&d) }; }
+    /// Writes the things of a map into the mod that is on, or into a new one beside `data`; `data` itself stays as it is. The file that was there is kept as things.bak. Returns the mod
+    pub fn keep(&self, dir: &str, text: &str) -> Res<PathBuf> {
+        let Some(Map(d)) = place(&format!("{dir}MAP_PSX.BIN")) else { return Err(dir.into()) }; let old = self.extra(); let to = match &old { Some(m) => m.clone(), None => { let all = self.roots.borrow()[0].with_file_name("mods"); (1..).map(|n| all.join(if n == 1 { "my-mod".into() } else { format!("my-mod-{n}") })).find(|p| !p.exists()).unwrap() } };
+        let f = to.join(d).join("things.txt"); let new = f.with_extension("new"); let bad = |e: std::io::Error| format!("{}: {e}", f.display()); put(&new, text)?; if f.exists() { std::fs::rename(&f, f.with_extension("bak")).map_err(bad)?; } std::fs::rename(&new, &f).map_err(bad)?; if old.is_none() { self.roots.borrow_mut().insert(0, to.clone()); } Ok(to)
+    }
     /// A file as the original had it
     pub fn get(&self, p: &str) -> Res<Vec<u8>> {
         match place(p) {
             Some(Colours(f) | Raw(f)) => self.read(&f),
-            Some(Panel(d)) => { let (map, may) = paint(&d); let f = self.root.join(d + ".png"); let m = read_png(&f, &self.colours(map)?, may)?; if (m.w, m.h) != (256, 512) { return Err(format!("{} must have 256 x 512 dots", f.display())); } Ok(m.px) }
-            Some(Picture(d)) => { let f = self.root.join(d + ".png"); let (m, n) = load_png(&f)?; if m.w != 320 { return Err(format!("{} must be 320 dots wide", f.display())); } let (px, mut rgb) = match n { Some((px, pal)) if pal.len() == 768 || px.iter().all(|&c| c < 128) => (px, pal), _ => melt(&m) }; rgb.resize(768, 0); let mut b = vec![0, 1, 1, 0, 0, 0, 1, 24, 0, 0, 0, 0, 64, 1, m.h as u8, (m.h >> 8) as u8, 8, 0]; b.extend(rgb.chunks_exact(3).flat_map(|c| [c[2], c[1], c[0]])); b.extend(px); Ok(b) }
-            Some(Tones(f)) => { let mut b = vec![0; 452]; for (i, r) in table(&self.root.join(&f))?.iter().enumerate() { let [n, v] = r[..] else { return Err(format!("{f}: a line needs number and volume")) }; if i > 127 { return Err(format!("{f}: only 128 sounds are possible")); } b[0x44 + i * 2..0x46 + i * 2].copy_from_slice(&(n as u16).to_le_bytes()); b[0x144 + i] = v.clamp(0, 127) as u8; } Ok(b) }
-            Some(Music(f)) => { let mut b = vec![0; 68]; for (i, r) in table(&self.root.join(&f))?.iter().take(5).enumerate() { let [t, from, to] = r[..] else { return Err(format!("{f}: a line needs track, first and last second")) }; let o = 28 + i * 8; b[8 + i * 4] = o as u8; b[o..o + 8].copy_from_slice(&[0, (from % 60) as u8, (from / 60) as u8, t as u8, 0, (to % 60) as u8, (to / 60) as u8, t as u8]); } Ok(b) }
-            Some(Map(d)) => { let mut b = self.read(&format!("{d}/map.bin"))?; if let Some(s) = sheets(&b) { let rgb = self.colours(d.trim_start_matches("maps/"))?; for ((o, w, h), n) in s.into_iter().zip(SHEETS) { let f = self.root.join(&d).join(n); let m = read_png(&f, &rgb, |_| true)?; if (m.w, m.h) != (w, h) { return Err(format!("{} must have {w} x {h} dots", f.display())); } let e = (o + w * h).min(b.len()); if o < e { b[o..e].copy_from_slice(&m.px[..e - o]); } } } Ok(b) }
+            Some(Panel(d)) => { let (map, may) = paint(&d); let f = self.at(&(d + ".png")); let m = read_png(&f, &self.colours(map)?, may)?; if (m.w, m.h) != (256, 512) { return Err(format!("{} must have 256 x 512 dots", f.display())); } Ok(m.px) }
+            Some(Picture(d)) => { let f = self.at(&(d + ".png")); let (m, n) = load_png(&f)?; if m.w != 320 { return Err(format!("{} must be 320 dots wide", f.display())); } let (px, mut rgb) = match n { Some((px, pal)) if pal.len() == 768 || px.iter().all(|&c| c < 128) => (px, pal), _ => melt(&m) }; rgb.resize(768, 0); let mut b = vec![0, 1, 1, 0, 0, 0, 1, 24, 0, 0, 0, 0, 64, 1, m.h as u8, (m.h >> 8) as u8, 8, 0]; b.extend(rgb.chunks_exact(3).flat_map(|c| [c[2], c[1], c[0]])); b.extend(px); Ok(b) }
+            Some(Tones(f)) => { let mut b = vec![0; 452]; for (i, r) in table(&self.at(&f))?.iter().enumerate() { let [n, v] = r[..] else { return Err(format!("{f}: a line needs number and volume")) }; if i > 127 { return Err(format!("{f}: only 128 sounds are possible")); } b[0x44 + i * 2..0x46 + i * 2].copy_from_slice(&(n as u16).to_le_bytes()); b[0x144 + i] = v.clamp(0, 127) as u8; } Ok(b) }
+            Some(Music(f)) => { let mut b = vec![0; 68]; for (i, r) in table(&self.at(&f))?.iter().take(5).enumerate() { let [t, from, to] = r[..] else { return Err(format!("{f}: a line needs track, first and last second")) }; let o = 28 + i * 8; b[8 + i * 4] = o as u8; b[o..o + 8].copy_from_slice(&[0, (from % 60) as u8, (from / 60) as u8, t as u8, 0, (to % 60) as u8, (to / 60) as u8, t as u8]); } Ok(b) }
+            Some(Map(d)) => { let mut b = self.read(&format!("{d}/map.bin"))?; if let Some(s) = sheets(&b) { let rgb = self.colours(d.trim_start_matches("maps/"))?; for ((o, w, h), n) in s.into_iter().zip(SHEETS) { let f = self.at(&format!("{d}/{n}")); let m = read_png(&f, &rgb, |_| true)?; if (m.w, m.h) != (w, h) { return Err(format!("{} must have {w} x {h} dots", f.display())); } let e = (o + w * h).min(b.len()); if o < e { b[o..e].copy_from_slice(&m.px[..e - o]); } } } Ok(b) }
             _ => Err(format!("Not in the folder data: {p}")),
         }
     }
@@ -192,10 +208,12 @@ impl Files {
     /// For the test programs: from payload/, or from the folder that the variable DATA names
     pub fn test() -> Res<Files> { if let Some(d) = std::env::var_os("DATA") { return Files::data(Path::new(&d)); } let read = |n: &str| std::fs::read(format!("payload/{n}")).map(Bytes::new).map_err(|e| format!("payload/{n}: {e}")); Ok(Files { arc: Rc::new(Archive::new(read("HERCULES.FS")?)?), eng1: Rc::new(Tables::new(read("ENG1.DLL")?, ENG1)?), title: Rc::new(Tables::new(read("TITLE.DLL")?, TITLE)?), eng3: Some(Rc::new(Tables::new(read("ENG3.DLL")?, ENG3)?)), plan: Rc::new(Plan::usual()) }) }
     /// From the folder `data`
-    pub fn data(root: &Path) -> Res<Files> {
-        let text = |n: &str| { let f = root.join(n); std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())) }; let load = |i: usize| -> Res<Tables> { let f = root.join(format!("tables/{}.bin", TABLES[i].0)); let b = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?; Tables::new(Bytes::new(b), TABLES[i].1).map_err(|e| format!("{}: {e}", f.display())) };
+    pub fn data(root: &Path) -> Res<Files> { Files::modded(root, None) }
+    /// The same with a mod: a folder with the names of `data`, whose files go before those there
+    pub fn modded(root: &Path, extra: Option<&Path>) -> Res<Files> {
+        let folder = Folder::new(root, extra); let text = |n: &str| { let f = folder.at(n); std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())) }; let load = |i: usize| -> Res<Tables> { let f = folder.at(&format!("tables/{}.bin", TABLES[i].0)); let b = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?; Tables::new(Bytes::new(b), TABLES[i].1).map_err(|e| format!("{}: {e}", f.display())) };
         let (mut a, t, mut c) = (load(0)?, load(1)?, load(2)?); animate(&mut a, false, &text("animations/side.txt")?)?; animate(&mut c, true, &text("animations/run.txt")?)?;
-        Ok(Files { arc: Rc::new(Archive::folder(Folder::new(root))), eng1: Rc::new(a), title: Rc::new(t), eng3: Some(Rc::new(c)), plan: Rc::new(Plan::read(&text("story.txt")?)?) })
+        let plan = Rc::new(Plan::read(&text("story.txt")?)?); Ok(Files { arc: Rc::new(Archive::folder(folder)), eng1: Rc::new(a), title: Rc::new(t), eng3: Some(Rc::new(c)), plan })
     }
 }
 /// Writes the folder. `root` must not exist: nothing is ever written over
@@ -216,11 +234,21 @@ pub fn unpack(f: &Files, root: &Path) -> Res<()> {
     for (n, t) in [("ENG1", &f.eng1), ("TITLE", &f.title), ("ENG3", e3)] { put(&part.join(format!("tables/{n}.bin")), t.pack())?; }
     put(&part.join("animations/side.txt"), animations(&f.eng1, false))?; put(&part.join("animations/run.txt"), animations(e3, true))?; put(&part.join("story.txt"), TEXT)?; std::fs::rename(&part, root).map_err(|e| format!("{}: {e}", root.display()))
 }
-/// things.txt: where everything stands, and what the kinds of this level are
-fn things(f: &Files, e3: &Tables, name: &str, b: &Bytes) -> Res<String> {
-    let run = b.all().starts_with(b"i1.a"); let l = match name { "TRAINING" => 1, "GAUNTLET" => 2, "FOREST" => 3, "THEBES" => 5, "HYDRA" => 6, "MEDUSA" => 7, "CYCLOPS" => 8, "TITANS" => 9, "TORMENT" => 10, _ => 11 }; let t: &Tables = if run { e3 } else { &f.eng1 }; let d = level_record(t, run, l).ok_or("no tables")?;
-    let all: Things = if run { crate::run::map::RunMap::new(b.clone())?.paths.iter().map(|p| p.place.iter().map(|q| [q.x, q.y, q.z, q.kind].map(|v| v as i32)).collect()).collect() } else { vec![crate::map::GameMap::new(b.clone())?.areas[0].place.iter().map(|q| [q.x, q.y, q.z, q.kind]).collect()] };
-    let what = |k: i32| { let e = t.u32(d + 0x40).wrapping_add(k as u32 * 10); let ty = t.u16(e + 8); let id = (ty & 0xfff) as u32; let (n, a, size, at) = match ty & 0x7000 { 0 => ("actor", 0x18, 16, 12), 0x4000 => ("object", 0x20, 8, 6), 0x2000 => ("effect", 0x28, 8, 6), _ => return "?".to_string() }; let bank = t.byte(t.u32(d + a) + id * size + at); let p = t.str(t.u32((if run { 0x10039548u32 } else { 0x1005cee0 }).wrapping_add((bank * 20) as u32))); format!("{n} {id} {}", p.splitn(3, '\\').nth(2).unwrap_or("")) };
-    let mut s = String::from("# Things of this level: x (to the right), y (down), z (depth), kind. Copy a line to place another one, take one out to remove it.\n# A line with one number begins the next way of the level. The names behind # are the numbers in animations/ and the sprite folder.\n");
-    for (i, w) in all.iter().enumerate() { writeln!(s, "\n{i}").unwrap(); for q in w { writeln!(s, "{} {} {} {} # {}", q[0], q[1], q[2], q[3], what(q[3])).unwrap(); } } Ok(s)
+/// The things of a level as its map has them
+pub fn placed(b: &Bytes) -> Res<Things> { Ok(if b.all().starts_with(b"i1.a") { crate::run::map::RunMap::new(b.clone())?.paths.iter().map(|p| p.place.iter().map(|q| [q.x, q.y, q.z, q.kind].map(|v| v as i32)).collect()).collect() } else { vec![crate::map::GameMap::new(b.clone())?.areas[0].place.iter().map(|q| [q.x, q.y, q.z, q.kind]).collect()] }) }
+/// The kinds of things a level has: what they are, and how far from its place each stands
+pub struct Kinds { t: Rc<Tables>, run: bool, d: u32 }
+impl Kinds {
+    pub fn new(eng1: &Rc<Tables>, eng3: Option<&Rc<Tables>>, l: i32) -> Option<Kinds> { let run = [2, 8, 10].contains(&l); let t = if run { eng3? } else { eng1 }; Some(Kinds { d: level_record(t, run, l)?, t: t.clone(), run }) }
+    fn at(&self, k: i32) -> u32 { self.t.u32(self.d + 0x40).wrapping_add(k as u32 * 10) }
+    pub fn off(&self, k: i32) -> [i32; 3] { [0, 2, 4].map(|n| self.t.s16(self.at(k) + n)) }
+    pub fn name(&self, k: i32) -> String { let t = &self.t; let ty = t.u16(self.at(k) + 8); let id = (ty & 0xfff) as u32; let (n, a, size, at) = match ty & 0x7000 { 0 => ("actor", 0x18, 16, 12), 0x4000 => ("object", 0x20, 8, 6), 0x2000 => ("effect", 0x28, 8, 6), _ => return "?".to_string() }; let bank = t.byte(t.u32(self.d + a) + id * size + at); let p = t.str(t.u32((if self.run { 0x10039548u32 } else { 0x1005cee0 }).wrapping_add((bank * 20) as u32))); format!("{n} {id} {}", p.splitn(3, '\\').nth(2).unwrap_or("")) }
+    /// things.txt: where everything stands, and what the kinds of this level are
+    pub fn text(&self, all: &Things) -> String {
+        let mut s = String::from("# Things of this level: x (to the right), y (down), z (depth), kind. Copy a line to place another one, take one out to remove it.\n# A line with one number begins the next way of the level. The names behind # are the numbers in animations/ and the sprite folder.\n");
+        for (i, w) in all.iter().enumerate() { writeln!(s, "\n{i}").unwrap(); for q in w { writeln!(s, "{} {} {} {} # {}", q[0], q[1], q[2], q[3], self.name(q[3])).unwrap(); } } s
+    }
+}
+fn things(f: &Files, e3: &Rc<Tables>, name: &str, b: &Bytes) -> Res<String> {
+    let l = match name { "TRAINING" => 1, "GAUNTLET" => 2, "FOREST" => 3, "THEBES" => 5, "HYDRA" => 6, "MEDUSA" => 7, "CYCLOPS" => 8, "TITANS" => 9, "TORMENT" => 10, _ => 11 }; Ok(Kinds::new(&f.eng1, Some(e3), l).ok_or("no tables")?.text(&placed(b)?))
 }

@@ -72,6 +72,8 @@ pub trait Level {
     fn gone(&self, who: Who) -> bool;
     /// The things of the level; a sound is not heard before its thing has been here for a tick. Empty where that rule does not count
     fn things(&self) -> Vec<Id> { vec![] }
+    /// Way and place that are looked at, for the editor
+    fn eye(&self) -> Option<(usize, [f64; 3])> { None }
     /// The fight with Nessus has begun: other sounds and other music
     fn arena(&self) -> bool { false }
 }

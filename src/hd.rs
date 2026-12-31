@@ -74,12 +74,14 @@ impl Canvas {
 }
 
 struct Hd { c: Canvas, made: Vec<(Bytes, Bytes, Rc<Img>)>, pics: Option<HashMap<u64, Rc<Img>>>, kept: usize, fits: Option<HashMap<String, HashMap<i32, u32>>>, names: Vec<(Bytes, String)>, last: Option<(PathBuf, Option<Rc<Img>>)> }
-thread_local! { static ON: Cell<bool> = const { Cell::new(false) }; static HD: RefCell<Hd> = const { RefCell::new(Hd { c: Canvas { px: vec![], rows: [0, HK] }, made: vec![], pics: None, kept: 0, fits: None, names: vec![], last: None }) }; static ROOTS: RefCell<[Option<PathBuf>; 2]> = const { RefCell::new([None, None]) }; }
+thread_local! { static ON: Cell<bool> = const { Cell::new(false) }; static HD: RefCell<Hd> = const { RefCell::new(Hd { c: Canvas { px: vec![], rows: [0, HK] }, made: vec![], pics: None, kept: 0, fits: None, names: vec![], last: None }) }; static ROOTS: RefCell<[Option<PathBuf>; 2]> = const { RefCell::new([None, None]) }; static EXTRA: RefCell<Option<PathBuf>> = const { RefCell::new(None) }; }
 pub fn on() -> bool { ON.get() }
 pub fn turn(on: bool) { ON.set(on); HD.with_borrow_mut(|h| { h.c.px = if on { vec![0xff000000; WK * HK] } else { vec![] }; h.made.clear(); h.last = None; h.pics = None; h.kept = 0; }); }
 /// hd: the folder `data-hd`; plain: the folder `data`, when the game reads it
-pub fn folders(hd: Option<PathBuf>, plain: Option<PathBuf>) { ROOTS.set([hd, plain]); }
-pub fn folder() -> bool { ROOTS.with_borrow(|r| r[0].is_some()) }
+pub fn folders(hd: Option<PathBuf>, plain: Option<PathBuf>) { ROOTS.set([hd, plain]); HD.with_borrow_mut(|h| { h.fits = None; h.last = None; }); }
+/// The mod that is on. Its own folder `data-hd` goes before the other one
+pub fn extra(p: Option<PathBuf>) { EXTRA.set(p); HD.with_borrow_mut(|h| { h.fits = None; h.last = None; }); }
+pub fn folder() -> bool { ROOTS.with_borrow(|r| r[0].is_some()) || EXTRA.with_borrow(|e| e.as_ref().is_some_and(|e| e.join("data-hd").is_dir())) }
 /// Draws on the HD picture, when there is one
 pub fn draw(f: impl FnOnce(&mut Canvas)) { if on() { HD.with_borrow_mut(|h| f(&mut h.c)); } }
 pub fn fill(c: u32) { draw(|h| h.px.fill(c)); }
@@ -87,18 +89,28 @@ pub fn fill(c: u32) { draw(|h| h.px.fill(c)); }
 pub fn rows(a: i64, b: i64) { draw(|h| h.rows = [a, b].map(|v| v.clamp(0, H as i64) as usize * K)); }
 /// The light of the whole picture, of 128
 pub fn dim(v: i32) { if v < 128 { draw(|h| { let v = v.max(0) as u32; for c in &mut h.px { *c = 0xff000000 | ((*c & 0xff00ff) * v >> 7 & 0xff00ff) | ((*c & 0xff00) * v >> 7 & 0xff00); } }); } }
+/// A picture of 320 x 240 dots in real colours, or the HD picture that was drawn beside it
+pub fn real(px: &[u8], rgb: &Bytes, to: &mut Vec<u32>) { if on() { copy(to); } else { let c: Vec<u32> = (0..=255).map(|i| colour(rgb, i) & 0xffffff).collect(); *to = px.iter().map(|p| c[*p as usize]).collect(); } }
 pub fn copy(to: &mut Vec<u32>) { HD.with_borrow(|h| { to.clear(); to.extend(h.c.px.iter().map(|c| c & 0xffffff)); }); }
 
 /// Parts x y u v w h of the picture with the status panel
 pub fn parts(panel: &Bytes, rgb: &Bytes, l: &[[i32; 6]], o: Op) { if on() { let m = image(panel, 256, rgb); draw(|c| for p in l { let [x, y, u, v, w, h] = *p; c.part(&m, [x, y, u, v, w, h], false, o); }); } }
 
 /// Which file of the folder these bytes are
-pub fn name(b: &Bytes, n: String) { if folder() { HD.with_borrow_mut(|h| { h.names.retain(|x| x.0.shared() && x.1 != n); h.names.push((b.clone(), n)); }); } }
+pub fn name(b: &Bytes, n: String) { if folder() { HD.with_borrow_mut(|h| { h.names.retain(|x| x.0.shared() && !(x.1 == n && x.0.same(b))); h.names.push((b.clone(), n)); }); } }
 pub fn name_of(b: &Bytes) -> Option<String> { HD.with_borrow(|h| h.names.iter().rev().find(|x| x.0.holds(b)).map(|x| x.1.clone())) }
-fn roots(n: &str) -> Option<(PathBuf, Option<PathBuf>)> { ROOTS.with_borrow(|r| r[0].as_ref().map(|h| (h.join(n), r[1].as_ref().map(|p| p.join(n))))) }
 fn age(p: &Path) -> Option<std::time::SystemTime> { p.metadata().ok()?.modified().ok() }
-/// Of a picture and its HD twin the one that was changed last counts
-fn older(hd: &Path, plain: Option<&Path>) -> bool { plain.and_then(age).zip(age(hd)).is_some_and(|(p, h)| p > h) }
+/// An HD picture, the small one it stands for, and whether the small one is from a mod that has no HD picture of it
+pub struct Twin { file: PathBuf, plain: Option<PathBuf>, alone: bool }
+impl Twin {
+    /// n: a PNG by its place in the folder. The dates of files in a mod say nothing, they may come from another computer
+    fn of(n: &str) -> Option<Twin> {
+        let extra = EXTRA.with_borrow(|e| e.clone()); if let Some(file) = extra.as_ref().map(|e| e.join("data-hd").join(n)).filter(|f| f.exists()) { return Some(Twin { file, plain: None, alone: false }); }
+        ROOTS.with_borrow(|r| r[0].as_ref().map(|h| Twin { file: h.join(n), plain: r[1].as_ref().map(|p| p.join(n)), alone: extra.is_some_and(|e| e.join(n).exists()) }))
+    }
+    /// Of a picture and its HD twin the one that was changed last counts
+    fn older(&self) -> bool { self.alone || self.plain.as_deref().and_then(age).zip(age(&self.file)).is_some_and(|(p, h)| p > h) }
+}
 /// An HD picture for one of w x h dots
 fn read(file: &Path, w: usize, h: usize) -> Option<Img> {
     if !file.exists() { return None; } let m = match load_png(file) { Ok((m, _)) => m, Err(e) => { eprintln!("{e}"); return None; } }; if (m.w, m.h) != (w * K, h * K) { eprintln!("{}: must have {} x {} dots", file.display(), w * K, h * K); return None; }
@@ -122,8 +134,8 @@ pub fn enlarge_parts(w: usize, h: usize, at: impl Fn(usize, usize) -> u32, cuts:
 }
 /// A sheet of many small pictures. Beside the HD file lies the small one it was made for (.1x.png); where the sheet of the game looks different now, the one that was changed last counts
 pub fn sheet(w: usize, h: usize, px: &[u8], rgb: &Bytes, name: Option<&str>, cuts: &[u8]) -> Img {
-    let own = || enlarge_parts(w, h, |x, y| match px.get(y * w + x) { Some(&c) if c != 0 => colour(rgb, c), _ => 0 }, cuts); let Some((hd, plain)) = name.and_then(roots) else { return own() }; let file = hd.with_extension("png"); let Some(m) = read(&file, w, h) else { return own() };
-    let was = load_png(&hd.with_extension("1x.png")).ok().and_then(|x| x.1).map(|x| x.0).filter(|x| x.len() == w * h); let newer = !older(&file, plain.map(|p| p.with_extension("png")).as_deref()); if newer || was.as_deref() == Some(px) { return m; } let mut out = own();
+    let own = || enlarge_parts(w, h, |x, y| match px.get(y * w + x) { Some(&c) if c != 0 => colour(rgb, c), _ => 0 }, cuts); let Some(t) = name.and_then(|n| Twin::of(&format!("{n}.png"))) else { return own() }; let Some(m) = read(&t.file, w, h) else { return own() };
+    let was = load_png(&t.file.with_extension("1x.png")).ok().and_then(|x| x.1).map(|x| x.0).filter(|x| x.len() == w * h); let newer = !t.older(); if newer || was.as_deref() == Some(px) { return m; } let mut out = own();
     for y in (0..h).step_by(8) { for x in (0..w).step_by(8) { let same = was.as_ref().is_some_and(|o| (y..y + 8).all(|j| o.get(j * w + x..j * w + x + 8) == px.get(j * w + x..j * w + x + 8))); if same { for j in y * K..(y + 8) * K { let a = j * w * K + x * K; out.px[a..a + 8 * K].copy_from_slice(&m.px[a..a + 8 * K]); } } } }
     out
 }
@@ -131,24 +143,24 @@ pub fn sheet(w: usize, h: usize, px: &[u8], rgb: &Bytes, name: Option<&str>, cut
 pub fn image(b: &Bytes, w: usize, rgb: &Bytes) -> Rc<Img> {
     if let Some(m) = HD.with_borrow(|h| h.made.iter().find(|m| m.0.same(b) && m.1.same(rgb)).map(|m| m.2.clone())) { return m; }
     let h = b.len() / w; let n = name_of(b); let m = Rc::new(if n.as_ref().is_some_and(|n| n.starts_with("panel")) { sheet(w, h / 8 * 8, b.all(), rgb, n.as_deref(), &[]) } else {
-        n.and_then(|n| roots(&n)).and_then(|(hd, plain)| { let f = hd.with_extension("png"); if older(&f, plain.map(|p| p.with_extension("png")).as_deref()) { None } else { read(&f, w, h) } }).unwrap_or_else(|| enlarge(w, h, |x, y| match b.or0(y * w + x) { 0 => 0, c => colour(rgb, c) })) });
+        n.and_then(|n| Twin::of(&format!("{n}.png"))).and_then(|t| if t.older() { None } else { read(&t.file, w, h) }).unwrap_or_else(|| enlarge(w, h, |x, y| match b.or0(y * w + x) { 0 => 0, c => colour(rgb, c) })) });
     HD.with_borrow_mut(|h| { if h.made.len() > 11 { h.made.clear(); } h.made.push((b.clone(), rgb.clone(), m.clone())); }); m
 }
 /// Where a piece of a character is found in the HD twin of its picture: file, the small file, size of the picture, and x y w h u v of each part that is seen
-pub struct Cut { pub file: PathBuf, pub plain: Option<PathBuf>, /** the HD picture was made from this very picture */ pub fits: bool, pub size: [i32; 2], pub parts: Vec<[i32; 6]> }
+pub struct Cut { pub twin: Twin, /** the HD picture was made from this very picture */ pub fits: bool, pub size: [i32; 2], pub parts: Vec<[i32; 6]> }
 /// A number for the dots of a picture; the file made-for.txt beside the HD pictures holds that of the picture each was made from, so that dates do not matter for pictures that were not changed
 pub fn print(tiles: &[Tile]) -> u32 { let mut h = 0x811c9dc5u32; for t in tiles { if let Some(p) = &t.tex { for j in 0..t.h { for i in 0..t.w { h = (h ^ p.px.get(((t.v + j) * p.w + t.u + i) as usize).copied().unwrap_or(0) as u32).wrapping_mul(0x01000193); } } } } h }
 /// Tells the pieces of picture n where to look
 pub fn tell(tiles: &[Tile], dir: &str, n: i32) {
-    let Some((hd, plain)) = roots(dir) else { return }; let l: Vec<&Tile> = tiles.iter().filter(|t| t.tex.is_some()).collect(); let (Some(x0), Some(y0), Some(x1), Some(y1)) = (l.iter().map(|t| t.x).min(), l.iter().map(|t| t.y).min(), l.iter().map(|t| t.x + t.w).max(), l.iter().map(|t| t.y + t.h).max()) else { return };
-    let fits = HD.with_borrow_mut(|h| h.fits.get_or_insert_default().entry(dir.into()).or_insert_with(|| std::fs::read_to_string(hd.join("made-for.txt")).unwrap_or_default().lines().filter_map(|l| { let (n, v) = l.split_once(' ')?; Some((n.parse().ok()?, u32::from_str_radix(v, 16).ok()?)) }).collect()).get(&n).copied()) == Some(print(tiles));
-    for t in &l { let p = t.tex.as_ref().unwrap(); let _ = p.cut.get_or_init(|| { let f = format!("{n:04}.png"); Box::new(Cut { fits, file: hd.join(&f), plain: plain.as_ref().map(|p| p.join(&f)), size: [x1 - x0, y1 - y0], parts: l.iter().filter(|q| Rc::ptr_eq(q.tex.as_ref().unwrap(), p)).map(|q| [q.x - x0, q.y - y0, q.w, q.h, q.u, q.v]).collect() }) }); }
+    let Some(first) = Twin::of(&format!("{dir}/{n:04}.png")) else { return }; let hd = first.file.parent().unwrap_or(Path::new("")).to_path_buf(); let mut first = Some(first); let l: Vec<&Tile> = tiles.iter().filter(|t| t.tex.is_some()).collect(); let (Some(x0), Some(y0), Some(x1), Some(y1)) = (l.iter().map(|t| t.x).min(), l.iter().map(|t| t.y).min(), l.iter().map(|t| t.x + t.w).max(), l.iter().map(|t| t.y + t.h).max()) else { return };
+    let fits = HD.with_borrow_mut(|h| h.fits.get_or_insert_default().entry(hd.to_string_lossy().into()).or_insert_with(|| std::fs::read_to_string(hd.join("made-for.txt")).unwrap_or_default().lines().filter_map(|l| { let (n, v) = l.split_once(' ')?; Some((n.parse().ok()?, u32::from_str_radix(v, 16).ok()?)) }).collect()).get(&n).copied()) == Some(print(tiles));
+    for t in &l { let p = t.tex.as_ref().unwrap(); let _ = p.cut.get_or_init(|| { Box::new(Cut { fits, twin: first.take().or_else(|| Twin::of(&format!("{dir}/{n:04}.png"))).unwrap(), size: [x1 - x0, y1 - y0], parts: l.iter().filter(|q| Rc::ptr_eq(q.tex.as_ref().unwrap(), p)).map(|q| [q.x - x0, q.y - y0, q.w, q.h, q.u, q.v]).collect() }) }); }
 }
 /// The HD twin of a piece of a character
 pub fn pic(p: &Pic, rgb: &Bytes) -> Rc<Img> {
     if let Some(m) = HD.with_borrow(|h| h.pics.as_ref().and_then(|l| l.get(&p.id).cloned())) { return m; }
     let m = (|| {
-        let whole = p.cut.get().and_then(|c| { let known = HD.with_borrow(|h| h.last.as_ref().filter(|l| l.0 == c.file).map(|l| l.1.clone())); let m = known.unwrap_or_else(|| { let m = if !c.fits && older(&c.file, c.plain.as_deref()) { None } else { read(&c.file, c.size[0] as usize, c.size[1] as usize).map(Rc::new) }; HD.with_borrow_mut(|h| h.last = Some((c.file.clone(), m.clone()))); m }); m.map(|m| (m, c)) });
+        let whole = p.cut.get().and_then(|c| { let known = HD.with_borrow(|h| h.last.as_ref().filter(|l| l.0 == c.twin.file).map(|l| l.1.clone())); let m = known.unwrap_or_else(|| { let m = if !c.fits && c.twin.older() { None } else { read(&c.twin.file, c.size[0] as usize, c.size[1] as usize).map(Rc::new) }; HD.with_borrow_mut(|h| h.last = Some((c.twin.file.clone(), m.clone()))); m }); m.map(|m| (m, c)) });
         let (w, h) = (p.w as usize, p.h as usize); let Some((m, c)) = whole else { return Rc::new(enlarge(w, h, |x, y| match p.px.get(y * w + x) { Some(&c) if c != 0 => colour(rgb, c), _ => 0 })) };
         let mut o = Img { w: w * K, h: h * K, px: vec![0; w * h * K * K] }; for q in &c.parts { let [x, y, tw, th, u, v] = q.map(|v| v as usize * K); for j in 0..th.min(o.h.saturating_sub(v)) { let n = tw.min(o.w.saturating_sub(u)); let (a, b) = ((y + j) * m.w + x, (v + j) * o.w + u); o.px[b..b + n].copy_from_slice(&m.px[a..a + n]); } } Rc::new(o)
     })();

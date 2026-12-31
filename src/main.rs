@@ -1,7 +1,7 @@
 //! The game in a window. hercules [FOLDER WITH THE GAME FILES] [--mute] [--unpack] [--music TRACK2.WAV]; films come from the folder `films` beside the game files
 #![windows_subsystem = "windows"]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use hercules::{audio::*, data::*, film::{shelf, Film}, hd, levels, menu::*, ui::*};
+use hercules::{audio::*, data::*, editor::{Done, Editor}, film::{shelf, Film}, hd, levels, menu::*, ui::*};
 use std::cell::Cell;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, Window, WindowId};
@@ -25,9 +25,11 @@ fn args() -> Args {
 }
 /// A file of the folder, whatever the case of its name
 fn find(folder: &Path, name: &str) -> Option<PathBuf> { std::fs::read_dir(folder).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path()) }
-/// All files of the game, or what is wrong with them. The folder `data` stands in for the original files; --unpack makes it from them
-fn files(folder: &Path, unpack: bool) -> Result<Files, String> {
-    let data = folder.join("data"); let big = folder.join("data-hd"); hd::folders(big.is_dir().then_some(big), data.is_dir().then(|| data.clone())); let end = |e: String| format!("{e}\nPress Escape to close."); if unpack { let f = originals(folder)?; hercules::folder::unpack(&f, &data).map_err(end)?; } if data.is_dir() { return Files::data(&data).map_err(end); } originals(folder)
+/// The folders in `mods`
+fn mods(folder: &Path) -> Vec<String> { let mut l: Vec<String> = std::fs::read_dir(folder.join("mods")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| mod_name(n)).collect(); l.sort(); l }
+/// All files of the game, or what is wrong with them. The folder `data` stands in for the original files; --unpack makes it from them. extra: the folder of a mod
+fn files(folder: &Path, unpack: bool, extra: Option<&Path>) -> Result<Files, String> {
+    let data = folder.join("data"); hd::extra(extra.map(Path::to_path_buf)); let big = folder.join("data-hd"); hd::folders(big.is_dir().then_some(big), data.is_dir().then(|| data.clone())); let end = |e: String| format!("{e}\nPress Escape to close."); if unpack { let f = originals(folder)?; hercules::folder::unpack(&f, &data).map_err(end)?; } if data.is_dir() { return Files::modded(&data, extra).map_err(end); } if extra.is_some() { return Err("Mods need the folder data: start hercules --unpack once.".into()); } originals(folder)
 }
 fn originals(folder: &Path) -> Result<Files, String> {
     let got = ["HERCULES.FS", "ENG1.DLL", "TITLE.DLL", "ENG3.DLL"].map(|n| (n, find(folder, n))); let missing: Vec<&str> = got[..3].iter().filter(|g| g.1.is_none()).map(|g| g.0).collect();
@@ -61,31 +63,45 @@ struct Game { flow: Flow, sound: Sound, films: Vec<(i32, PathBuf)>, show: Option
 struct Show { film: Film, at: f64, drawn: usize, voice: u64 }
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 /// trouble: shown instead of the game. note, shown_for: the line below the picture and for how many ticks it stays
-struct App { args: Args, window: Option<Rc<Window>>, surface: Option<Surface>, game: Option<Game>, trouble: String, font: Font, ui: Ui, board: Board, pads: Option<gilrs::Gilrs>, pad_was: Vec<(&'static str, bool)>, mixer: Arc<Mutex<Mixer>>, _stream: Option<cpal::Stream>, unsaved: Rc<Cell<bool>>, away: bool, alt: bool, last: Instant, acc: f64, note: String, shown_for: i32, /** the last picture of the game */ pic: Vec<u32>, px: Vec<u32> }
+/// editor: open over the game, which waits; place: size and corner of the picture in the window
+struct App { editor: Option<Editor>, shift: bool, ctrl: bool, place: [f64; 3], cursor: [f64; 2], args: Args, window: Option<Rc<Window>>, surface: Option<Surface>, game: Option<Game>, trouble: String, font: Font, ui: Ui, board: Board, pads: Option<gilrs::Gilrs>, pad_was: Vec<(&'static str, bool)>, mixer: Arc<Mutex<Mixer>>, _stream: Option<cpal::Stream>, unsaved: Rc<Cell<bool>>, away: bool, alt: bool, last: Instant, acc: f64, note: String, shown_for: i32, /** the last picture of the game */ pic: Vec<u32>, px: Vec<u32> }
 impl App {
     fn start(args: Args) -> App {
-        let mixer: Arc<Mutex<Mixer>> = Default::default(); let stream = if args.mute { None } else { speaker(mixer.clone()) }; let unsaved = Rc::new(Cell::new(false)); let mut trouble = String::new(); let mut font = Font::default(); let mut note = String::new();
-        let game = files(&args.folder, args.unpack).and_then(|f| {
-            let config = settings_file().and_then(|p| std::fs::read_to_string(p).ok()).map_or(Settings::default(), |t| Settings::read(&t)); let flag = unsaved.clone(); if f.eng3.is_none() { note = "ENG3.DLL is missing: Gauntlet, Cyclops and Torment will be left out.".into(); }
-            let cd = args.music.clone().or_else(|| find(&args.folder, "TRACK2.WAV")).and_then(|p| Cd::open(&p).map_err(|e| note = e).ok()); let out: Box<dyn Out> = if stream.is_some() { Box::new(Player { m: mixer.clone(), cd }) } else { Box::new(Silent) };
-            let sound = Sound::new(f.arc.clone(), f.eng1.clone(), out); let mut flow = Flow::new(f, Box::new(levels), config, Box::new(move |s| if !keep(s) { flag.set(true) }))?; font.panel = Some(flow.panel.clone()); let films = shelf(&find(&args.folder, "films").unwrap_or_default()); flow.films = films.iter().map(|f| f.0).collect(); flow.boot(); Ok(Game { flow, sound, films, show: None })
-        }).map_err(|e| { eprintln!("{e}"); trouble = e }).ok();
-        let shown_for = if note.is_empty() { 0 } else { 300 }; let mut a = App { args, window: None, surface: None, game, trouble, font, ui: Ui::default(), board: Board::default(), pads: gilrs::Gilrs::new().ok(), pad_was: vec![], mixer, _stream: stream, unsaved, away: false, alt: false, last: Instant::now(), acc: 0.0, note, shown_for, pic: vec![0; (W * H) as usize], px: vec![0; (W * H) as usize] }; a.mix(); a
+        let mixer: Arc<Mutex<Mixer>> = Default::default(); let stream = if args.mute { None } else { speaker(mixer.clone()) }; let config = settings_file().and_then(|p| std::fs::read_to_string(p).ok()).map_or(Settings::default(), |t| Settings::read(&t));
+        let mut a = App { editor: None, shift: false, ctrl: false, place: [1.0, 0.0, 0.0], cursor: [160.0, 110.0], args, window: None, surface: None, game: None, trouble: String::new(), font: Font::default(), ui: Ui::default(), board: Board::default(), pads: gilrs::Gilrs::new().ok(), pad_was: vec![], mixer, _stream: stream, unsaved: Rc::new(Cell::new(false)), away: false, alt: false, last: Instant::now(), acc: 0.0, note: String::new(), shown_for: 0, pic: vec![0; (W * H) as usize], px: vec![0; (W * H) as usize] }; a.load(config, true); a
+    }
+    /// Reads the files and goes to the main menu. A mod that cannot be read is left out, and the line below the picture says why
+    fn load(&mut self, config: Settings, first: bool) {
+        if let Some(g) = &mut self.game { g.sound.stop_all(); g.sound.out.music(None); } self.game = None; let name = config.extra.clone(); let extra = if name.is_empty() { None } else { Some(self.args.folder.join("mods").join(&name)) }; let mut note = String::new();
+        if extra.as_ref().is_some_and(|e| !e.is_dir()) { note = format!("There is no mod {name} in the folder mods."); } else if extra.is_some() { match self.make(config.clone(), first, first && self.args.unpack, extra.as_deref()) { Ok(n) => return self.ready(n), Err(e) => note = format!("Mod left out: {}", e.replace(&format!("{}{}", self.args.folder.join("mods").display(), std::path::MAIN_SEPARATOR), "").replace('\n', " ")) } }
+        let unpack = first && self.args.unpack && !(extra.is_some() && self.args.folder.join("data").is_dir()); match self.make(config, first, unpack, None) { Ok(n) => self.ready(if note.is_empty() { n } else { note }), Err(e) => { eprintln!("{e}"); self.trouble = e; } }
+    }
+    fn ready(&mut self, note: String) { self.shown_for = if note.is_empty() { 0 } else { 300 }; self.note = note; self.last = Instant::now(); self.acc = 0.0; self.mix(); self.hold(); }
+    fn make(&mut self, config: Settings, first: bool, unpack: bool, extra: Option<&Path>) -> Res<String> {
+        let (args, mixer, font) = (&self.args, &self.mixer, &mut self.font); let mut note = String::new();
+        self.game = Some(files(&args.folder, unpack, extra).and_then(|f| {
+            let flag = self.unsaved.clone(); if f.eng3.is_none() { note = "ENG3.DLL is missing: Gauntlet, Cyclops and Torment will be left out.".into(); }
+            let cd = args.music.clone().or_else(|| find(&args.folder, "TRACK2.WAV")).and_then(|p| Cd::open(&p).map_err(|e| note = e).ok()); let out: Box<dyn Out> = if self._stream.is_some() { Box::new(Player { m: mixer.clone(), cd }) } else { Box::new(Silent) };
+            let sound = Sound::new(f.arc.clone(), f.eng1.clone(), out); let mut flow = Flow::new(f, Box::new(levels), config, Box::new(move |s| if !keep(s) { flag.set(true) }))?; font.panel = Some(flow.panel.clone()); let own = extra.map(|e| shelf(&e.join("films"))).unwrap_or_default(); let mut films = shelf(&find(&args.folder, "films").unwrap_or_default()); films.retain(|f| own.iter().all(|o| o.0 != f.0)); films.extend(own); flow.films = films.iter().map(|f| f.0).collect(); flow.mods = mods(&args.folder); if first { flow.boot(); } Ok(Game { flow, sound, films, show: None })
+        })?); Ok(note)
     }
     fn mix(&mut self) { let Some(g) = &mut self.game else { return }; let want = g.flow.config.hd && hd::folder(); if hd::on() != want { hd::turn(want); if self.ui.busy() && g.show.is_none() { let r = hercules::js::random_state(); picture(&mut g.flow, &mut self.pic); hercules::js::set_random_state(r); } } /* the picture behind the window changes too; the game must not notice */ let (c, s, on) = (&g.flow.config, &mut g.sound, !self.args.mute); s.loud = c.volume; s.on = on && c.sfx; if !s.on { s.stop_all(); } s.set_music(on && c.music); }
-    fn hold(&self) { let mut m = self.mixer.lock().unwrap_or_else(|e| e.into_inner()); m.frozen = self.ui.busy() || self.away && self.game.as_ref().is_some_and(|g| g.show.is_some()); m.away = self.away; } // 00405a50: a window stops the sounds; another program stops the music, the sounds run on unheard
+    fn hold(&self) { let mut m = self.mixer.lock().unwrap_or_else(|e| e.into_inner()); m.frozen = self.ui.busy() || self.editor.is_some() || self.away && self.game.as_ref().is_some_and(|g| g.show.is_some()); m.away = self.away; } // 00405a50: a window stops the sounds; another program stops the music, the sounds run on unheard
     fn full(&self) { if let Some(w) = &self.window { w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) }); } }
     fn tell(&mut self, s: String) { self.shown_for = if s.is_empty() { 0 } else { 150 }; self.note = s; }
     fn settings(&self) -> Settings { self.game.as_ref().map_or(Settings::default(), |g| g.flow.config.clone()) }
     fn key(&mut self, c: &str, down: bool, repeat: bool, el: &ActiveEventLoop) {
-        let s = self.settings(); if !down { self.board.release(c, &s); return; } self.board.note(c, &s); if self.game.is_none() { if c == "Escape" { el.exit(); } if self.alt && c == "Enter" && !repeat { self.full(); } return; }
-        let pads = read_pads(&mut self.pads); if self.ui.busy() { let done = self.ui.key(c, repeat, self.game.as_mut().map(|g| &mut g.flow), &pads); if done == Act::Changed { if !keep(&self.settings()) { self.unsaved.set(true); } self.mix(); } if done != Act::None { self.hold(); } return; }
+        let s = self.settings(); if !down { self.board.release(c, &s); if let Some(e) = &mut self.editor { e.release(c); } return; } self.board.note(c, &s); if self.game.is_none() { if c == "Escape" { el.exit(); } if self.alt && c == "Enter" && !repeat { self.full(); } return; }
+        if self.editor.is_some() && self.alt && c == "Enter" { if !repeat { self.full(); } return; }
+        if let (Some(e), Some(g)) = (&mut self.editor, &mut self.game) { match e.key(c, repeat, self.shift, self.ctrl, &mut g.flow) { Done::Stay => {} Done::Close => { self.editor = None; self.board.hush(); let n = g.flow.note.clone(); if !n.is_empty() { self.tell(n); } self.hold(); } Done::Saved => if !keep(&g.flow.config) { self.unsaved.set(true); } } return; }
+        let pads = read_pads(&mut self.pads); if self.ui.busy() { let done = self.ui.key(c, repeat, self.game.as_mut().map(|g| &mut g.flow), &pads); if done == Act::Changed { let s = self.settings(); if !keep(&s) { self.unsaved.set(true); } let on = self.game.as_ref().and_then(|g| g.flow.files.arc.source()?.extra()).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default(); if s.extra != on && self.game.as_ref().is_some_and(|g| g.flow.at_menu()) { self.load(s, false); } else { self.mix(); } } if done != Act::None { self.hold(); } return; }
         if let ("F1" | "F2" | "F3", Some(g)) = (c, &mut self.game) { match c { "F1" => self.ui.help(), "F2" => self.ui.options(&mut g.flow, &pads), _ => self.ui.restart(&g.flow) } if self.ui.busy() { self.board.hush(); self.hold(); } return; }
+        if let ("F4", Some(g), false) = (c, &self.game, repeat) { if g.show.is_none() && g.flow.play.is_some() { match Editor::open(&g.flow) { Ok(mut e) => { e.point(self.cursor); self.editor = Some(e); self.board.hush(); self.hold(); } Err(e) => self.tell(e) } } return; }
         if self.alt && c == "Enter" { if !repeat { self.full(); } return; } self.board.press(c, repeat, self.alt, &s);
     }
     /// One round of the page's loop: as many ticks as the time that went by asks for, two at most
     fn turn(&mut self, el: &ActiveEventLoop) {
-        let now = Instant::now(); let gone = now.duration_since(self.last).as_secs_f64() * 1000.0; self.last = now; let pads = read_pads(&mut self.pads); self.ui.poll(&pads); let waits = self.away || self.ui.busy();
+        let now = Instant::now(); let gone = now.duration_since(self.last).as_secs_f64() * 1000.0; self.last = now; let pads = read_pads(&mut self.pads); self.ui.poll(&pads); let waits = self.away || self.ui.busy() || self.editor.is_some(); if let (Some(e), false) = (&mut self.editor, self.away) { e.tick(self.shift); }
         if let Some(w) = &self.window { let t = if waits { "Disneys Hercules - Waiting" } else { "Disneys Hercules" }; if w.title() != t { w.set_title(t); } }
         let Some(g) = &mut self.game else { return }; if waits { if !self.away { g.sound.ticks += gone / TICK; } return; } // music and its clock go on behind a window
         if !g.flow.reels.is_empty() { return self.film(gone, &pads); }
@@ -106,15 +122,15 @@ impl App {
     }
     fn paint(&mut self) {
         let (Some(w), Some(s)) = (&self.window, &mut self.surface) else { return }; let size = w.inner_size(); let (Some(a), Some(b)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
-        if let Some(g) = &mut self.game { self.px.clone_from(&self.pic); if self.shown_for > 0 { let from = self.px.len() / 240 * 226; self.px[from..].fill(0x14181c); small(&mut self.px, 4, 230, &self.note, WHITE); } let pads = if self.ui.busy() { read_pads(&mut self.pads) } else { vec![] }; self.ui.draw(&mut self.px, &self.font, Some(&g.flow), &pads); } else { message(&mut self.px, &self.trouble); }
-        if s.resize(a, b).is_err() { return; } let Ok(mut o) = s.buffer_mut() else { return }; let (sw, sh) = (size.width as usize, size.height as usize); let (tw, th) = if sw * 3 > sh * 4 { (sh * 4 / 3, sh) } else { (sw, sw * 3 / 4) }; let (x0, y0) = ((sw - tw) / 2, (sh - th) / 2); if self.px.len() > (W * H) as usize { smooth(&self.px, &mut o, [sw, tw, th, x0, y0]); w.pre_present_notify(); let _ = o.present(); return; } let cols: Vec<usize> = (0..tw).map(|x| x * W as usize / tw).collect(); // the largest 4:3 picture that fits
+        if let Some(e) = &mut self.editor { e.draw(&mut self.px); } else if let Some(g) = &mut self.game { self.px.clone_from(&self.pic); if self.shown_for > 0 { let from = self.px.len() / 240 * 226; self.px[from..].fill(0x14181c); small(&mut self.px, 4, 230, &self.note, WHITE); } let pads = if self.ui.busy() { read_pads(&mut self.pads) } else { vec![] }; self.ui.draw(&mut self.px, &self.font, Some(&g.flow), &pads); } else { message(&mut self.px, &self.trouble); }
+        if s.resize(a, b).is_err() { return; } let Ok(mut o) = s.buffer_mut() else { return }; let (sw, sh) = (size.width as usize, size.height as usize); let (tw, th) = if sw * 3 > sh * 4 { (sh * 4 / 3, sh) } else { (sw, sw * 3 / 4) }; let (x0, y0) = ((sw - tw) / 2, (sh - th) / 2); self.place = [tw as f64 / W as f64, x0 as f64, y0 as f64]; if self.px.len() > (W * H) as usize { smooth(&self.px, &mut o, [sw, tw, th, x0, y0]); w.pre_present_notify(); let _ = o.present(); return; } let cols: Vec<usize> = (0..tw).map(|x| x * W as usize / tw).collect(); // the largest 4:3 picture that fits
         let mut row = usize::MAX; for y in 0..sh { if y < y0 || y >= y0 + th { o[y * sw..(y + 1) * sw].fill(0); continue; } let from = (y - y0) * H as usize / th * W as usize; if from == row { o.copy_within((y - 1) * sw..y * sw, y * sw); continue; } row = from; let line = &mut o[y * sw..(y + 1) * sw]; line[..x0].fill(0); line[x0 + tw..].fill(0); for (o, x) in line[x0..x0 + tw].iter_mut().zip(&cols) { *o = self.px[from + x]; } }
         w.pre_present_notify(); let _ = o.present();
     }
 }
 /// The picture of this moment in real colours, HD or not
 fn picture(f: &mut Flow, to: &mut Vec<u32>) {
-    let (p, c) = (f.draw(), f.rgb()); let rgb: Vec<u32> = (0..256).map(|i| (c.or0(i * 3) as u32) << 16 | (c.or0(i * 3 + 1) as u32) << 8 | c.or0(i * 3 + 2) as u32).collect(); if hd::on() { hd::copy(to); } else { *to = p.iter().map(|c| rgb[*c as usize]).collect(); }
+    let (p, c) = (f.draw(), f.rgb()); hd::real(&p, &c, to);
 }
 /// An HD picture in the window: each dot is mixed from the four around its place. at: width of the window, size and place of the picture
 fn smooth(px: &[u32], o: &mut [u32], [sw, tw, th, x0, y0]: [usize; 5]) {
@@ -134,8 +150,11 @@ impl ApplicationHandler for App {
         match e {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.paint(),
-            WindowEvent::Focused(on) => { self.away = !on; if !on { self.board.away(); self.alt = false; } self.hold(); }
-            WindowEvent::ModifiersChanged(m) => { let alt = m.state().alt_key(); if self.alt && !alt { self.board.alt_up(); } self.alt = alt; }
+            WindowEvent::Focused(on) => { self.away = !on; if !on { self.board.away(); self.alt = false; if let (Some(e), Some(g)) = (&mut self.editor, &self.game) { e.let_go(&g.flow); e.away(); } } self.hold(); }
+            WindowEvent::ModifiersChanged(m) => { let alt = m.state().alt_key(); if self.alt && !alt { self.board.alt_up(); } self.alt = alt; self.shift = m.state().shift_key(); self.ctrl = m.state().control_key(); }
+            WindowEvent::CursorMoved { position: p, .. } => { let [k, x, y] = self.place; self.cursor = [(p.x - x) / k, (p.y - y) / k]; if let Some(e) = &mut self.editor { e.point(self.cursor); } }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => if let (Some(e), Some(g)) = (&mut self.editor, &self.game) { if state == ElementState::Pressed { e.press(); } else { e.let_go(&g.flow); } },
+            WindowEvent::MouseWheel { delta, .. } => if let Some(e) = &mut self.editor { e.wheel(match delta { MouseScrollDelta::LineDelta(x, y) => (x + y) as f64, MouseScrollDelta::PixelDelta(p) => (p.x + p.y) / 40.0 }); },
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => if let PhysicalKey::Code(c) = event.physical_key { let down = event.state == ElementState::Pressed; if !(is_synthetic && down) { self.key(&format!("{c:?}"), down, event.repeat, el); } }
             _ => {}
         }

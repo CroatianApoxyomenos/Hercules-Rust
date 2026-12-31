@@ -63,6 +63,8 @@ impl Archive {
         if map.is_empty() { return Err("Not a HERCULES.FS file".into()); }
         Ok(Archive { map, files, folder: None })
     }
+    /// The folder the files come from
+    pub fn source(&self) -> Option<&Folder> { self.folder.as_ref() }
     pub fn folder(f: Folder) -> Archive { Archive { map: HashMap::new(), files: vec![], folder: Some(f) } }
     /// A sound; numbers from 1000 on are speech
     pub fn sound(&self, n: i32) -> Res<Wave> { match &self.folder { Some(f) => f.sound(n), None => decode_sound(&self.get(&format!("Q:\\PC_{n}.ESF"))?) } }

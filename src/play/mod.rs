@@ -64,7 +64,7 @@ pub struct Play {
     pub checkpoint: i32, pub invuln: i32, pub carry: Option<Id>, pub mover: Option<Id>, pub push: Option<Id>, pub met: Option<Id>, pub hit: Hit, pub home: [f64; 3], pub depth: Option<[f64; 2]>, pub open: bool, pub dying: bool, pub saved: bool, /** "" no, "yes", "exit" */ pub reached: &'static str, pub pounded: bool, pub fresh: bool, pub life_start: i32, pub last_x: f64, pub last_py: f64, pub cam_at: [f64; 2], pub stiff: bool, golden: i32,
     pub shake: f64, pub shock: i32, pub push5: f64, pub jolts: Vec<f64>, pub sway: f64, pub swayed: f64, pub lift: f64, pub zoom_now: f64, /** what the camera looks at besides him: height and depth */ pub focus: Option<[f64; 2]>, pub cam_min: f64, pub arena: bool, /** surfaces that have changed */ pub gate: Vec<(i32, i32)>, /** the harpies of Thebes: "", "on", "gone" */ pub flock: &'static str, pub halt: i32, pub halt_for: f64,
     pub boss: Option<Boss>, pub bolt: Option<powers::Bolt>, pub rings: Option<[Id; 2]>, pub trails: Vec<powers::Trail>, pub beaming: bool, pub word: Option<bits::Word>,
-    pub fo: foes::State, pub pr: props::State, pub sc: scenes::State, pub ar_: arena::State, pub ti: titans::State, pub vt: Option<Box<vortex::State>>,
+    pub fo: foes::State, pub pr: props::State, pub sc: scenes::State, pub ar_: arena::State, pub ti: titans::State, pub vt: Option<Box<vortex::State>>, /** only the level, for the editor */ bare: bool,
 }
 
 #[inline] pub fn overlap(a: Option<Box6>, b: Option<Box6>) -> bool { match (a, b) { (Some(a), Some(b)) => a[0] <= b[3] && b[0] <= a[3] && a[1] <= b[4] && b[1] <= a[4] && a[2] <= b[5] && b[2] <= a[5], _ => false } }
@@ -109,7 +109,7 @@ impl Play {
             o: Store::default(), ents: vec![], fx: vec![], solids: vec![], taken: Default::default(), first: [0; 3], last: [0; 3], turn: [0; 3], serial: 0.0, p, keys: Keys::default(), stat: Stat::default(), sounds: vec![], speech: 0, fade: 0, paused: false,
             checkpoint: 0, invuln: 0, carry: None, mover: None, push: None, met: None, hit: Hit::default(), home: [0.0; 3], depth: None, open: true, dying: false, saved: false, reached: "", pounded: false, fresh: false, life_start: 0, last_x: 0.0, last_py: 0.0, cam_at: [0.0; 2], stiff: false, golden: 0,
             shake: 0.0, shock: 0, push5: 0.0, jolts: vec![], sway: 0.0, swayed: 0.0, lift: 0.0, zoom_now: 0.0, focus: None, cam_min: 0.0, arena: false, gate: vec![], flock: "", halt: 0, halt_for: f64::NAN, boss: None, bolt: None, rings: None, trails: vec![], beaming: false, word: None,
-            fo: Default::default(), pr: Default::default(), sc: Default::default(), ar_: Default::default(), ti: Default::default(), vt: None };
+            fo: Default::default(), pr: Default::default(), sc: Default::default(), ar_: Default::default(), ti: Default::default(), vt: None, bare: false };
         g.play("fall"); g.spawn(); g.last_x = g.p.x; g.sounds.clear(); g.stat.total = g.ents.iter().filter(|e| [24.0, 25.0].contains(&g.o[**e].pick)).count() as i32; // three lives when a level is started alone; Flow in menu.rs puts in the number chosen in the options
         g.begin(); if g.r.ring { g.arena_start(); } if level == 9 { g.titans_start(); } if level == 11 { g.vortex_start(); } Ok(g)
     }
@@ -356,6 +356,11 @@ impl Play {
     fn look(&mut self) { // Hercules after a hit: see-through, fading by the table 100552d0, 254 = the next blend
         let p = &mut self.p; p.mix = None; p.glow = None; p.cut = None; p.above = false; if p.weapon == 4 { p.mix = Some(0); self.golden = self.golden - 1 & 15; p.glow = Some(self.t.u16(0x100552a8 + self.golden as u32 * 2) as f64); return; } /* goes on only while it is chosen */ if self.invuln == 0 { return; } let mut n = 59 - self.invuln; let (mut mix, mut v, mut k) = (1, 0, 0); while k <= n { v = self.t.u16(0x100552d0 + k as u32 * 2); if v == 0 { return; } if v == 0xfe { mix = 0; n += 1; } k += 1; } p.mix = Some(mix); p.glow = Some(v as f64);
     }
+    /// The level as it stands before anything moves, seen from x, y in lane z; without Hercules and the panel. For the editor
+    pub fn survey(&mut self, x: f64, y: f64, z: f64) -> Vec<u8> {
+        if !self.bare { self.bare = true; self.p.frame = 0; for e in self.ents.clone() { let q = &self.o[e]; if q.frame != 0 { continue; } if q.pairs { self.pair_step(e); } else if q.a != 0 { self.step(e); } } self.sounds.clear(); }
+        let g = self.map_floor(x, y, z); let feet = match (g.down, g.up) { (Some(d), _) => y + d, (_, Some(u)) => y - u, _ => self.p.py() }; self.p.x = x * F; self.p.y = feet * F; self.p.z = z; self.cam = Cam { x, y, z: z - 320.0 }; self.picture()
+    }
     pub fn picture(&mut self) -> Vec<u8> {
         if self.level == 9 { return self.titans_draw(); } self.look(); let mut all = self.ents.clone(); if let Some(v) = &self.vt { let (l, g) = (v.lord, v.glow); all.retain(|e| *e != l && *e != g); all.push(l); all.push(g); } // Hades lies over the actors made after him, his glow over him (10005370)
         all.retain(|e| !self.o[*e].gone && !self.o[*e].hide); let mut low: Vec<Box<Ent>> = vec![]; let (ring, cx) = (self.r.ring, self.cam.x);
@@ -363,7 +368,7 @@ impl Play {
         for &e in &all { let c = self.o[e].cast; if c.t() && (ring || (self.o[e].x - cx).abs() < 400.0) { let n = low.len(); let mut q = self.o[e].clone(); self.shadow(&mut q, i(c), &mut low); let at = q.shade_at; let w = &mut self.o[e]; w.cut = q.cut; w.above = q.above; w.low = q.low; if let Some(s) = low.get_mut(n) { s.place = at; } } }
         let p = &self.p; let mut me = Ent { x: p.px(), y: p.py(), z: p.z, bank: p.bank, frame: p.frame, flip: p.left, ..Default::default() }; if let (Some(s), true) = (p.stay, p.state == "ledge" || p.state == "grab") { me.x = s[0]; me.y = s[1]; } let n = low.len(); self.shadow(&mut me, 0x24, &mut low); if let Some(s) = low.get_mut(n) { s.place = 0.0; } self.p.cut = num(me.cut); self.p.above = me.above;
         let mut list: Vec<Shown> = low.into_iter().map(Shown::New).collect(); list.extend(all.iter().map(|e| Shown::Thing(*e))); for e in all { if (self.o[e].x - cx).abs() < 500.0 { self.trappings(e, &mut list); } } self.draw_powers(&mut list);
-        let cy = self.cam.y; self.cam.y += self.swayed.floor(); /* 10026730 comes after World_SelectVisible: seen a tick later */ self.draw_all(list); self.cam.y = cy; self.ents = whole; let mut px = self.r.ras.px.clone(); self.hud(&mut px); self.name_draw(&mut px); self.boss_bar(&mut px); px
+        let cy = self.cam.y; self.cam.y += self.swayed.floor(); /* 10026730 comes after World_SelectVisible: seen a tick later */ self.draw_all(list); self.cam.y = cy; self.ents = whole; let mut px = self.r.ras.px.clone(); if self.bare { return px; } self.hud(&mut px); self.name_draw(&mut px); self.boss_bar(&mut px); px
     }
     fn draw_all(&mut self, list: Vec<Shown>) {
         let v = self.view(); self.r.begin(v); let c = self.cam; let (x, y) = (i(c.x), i(c.y)); let whole = |d: f64| i((c.y - 592.0) / d);
@@ -416,5 +421,6 @@ impl Level for Play {
     }
     fn gone(&self, who: Who) -> bool { if let Who::Thing(e) = who { self.o[e].gone || self.o[e].asleep } else { false } }
     fn things(&self) -> Vec<Id> { if self.r.ring { vec![] } else { self.ents.clone() } }
+    fn eye(&self) -> Option<(usize, [f64; 3])> { Some((0, [self.cam.x, self.cam.y, self.p.z])) }
     fn arena(&self) -> bool { self.level == 3 && self.arena }
 }

@@ -5,6 +5,7 @@ pub mod hd;
 pub mod plan;
 pub mod audio;
 pub mod data;
+pub mod editor;
 pub mod ent;
 pub mod js;
 pub mod level;

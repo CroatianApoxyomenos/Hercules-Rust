@@ -37,6 +37,8 @@
 **Made to be changed**
 - `--unpack` turns the packed game files into ordinary ones: PNG pictures, WAV sounds and text files for the story, the animations and what stands where.
 - Films are ordinary AVI files.
+- **Mods:** your changes can live in a folder of their own, switched on and off in F2.
+- **Level editor:** F4 in a level moves, adds and removes enemies, coins and everything else that stands there.
 
 It is a rewrite, not an exact copy: small differences from the original remain.
 
@@ -78,7 +80,7 @@ The music was audio track 2 of the game CD. Put a WAV recording of that whole tr
 
 ## Play
 
-F1 shows the keys, F2 the options, F3 the levels you have reached.
+F1 shows the keys, F2 the options, F3 the levels you have reached, F4 the [level editor](#level-editor). "All levels are open" in F2 lets you choose every level in F3; your progress stays as it is. On Beginner the game ends after Titans, so Torment and Vortex stay closed there.
 
 | Key | Action |
 |---|---|
@@ -134,6 +136,41 @@ Rules:
 - Animations may become shorter, not longer. The shape of the ground, new kinds of enemies and rules need changes in `src/`.
 - A file that cannot be read is named on the screen.
 
+## Mods: the folder `mods`
+
+A mod is a folder in `mods`, beside `data`. It has the same names as `data` but holds only the files you changed; everything else comes from `data`, which stays as it is. Example:
+
+    mods/my-story/story.txt
+    mods/my-story/sprites/side/HERO/HERCULES/0020.png
+    mods/my-story/maps/FOREST/things.txt
+
+Choose it with "Mod" in F2, in the main menu, then OK. One mod is on at a time. Mods need the folder `data`, so use `--unpack` once.
+
+- A file counts as a whole: a `story.txt` or `frames.txt` in a mod takes the place of the one in `data`. A sound takes the place of the one with the same number.
+- A mod may have its own `films` and `data-hd`. A small picture of a mod without an HD picture beside it is shown enlarged, whatever the dates of the files.
+- A mod that cannot be read is left out, and the line below the picture says why. Correct it and press OK in F2 to try again.
+- Only share mods that are all your own work. Files copied from `data` still belong to their owners.
+
+## Level editor
+
+F4 in a level opens it at the place where you are; the game waits. It needs the folder `data`. Training, Forest and Thebes are shown as in the game. Gauntlet, Cyclops and Torment are shown from above, with the ground in green; Hydra, Medusa, Titans and Vortex as an empty map from the side.
+
+| Key | Action |
+|---|---|
+| Mouse | Click a thing to choose it, drag to move it |
+| Arrows, wheel | Move the view, with Shift the arrows are faster |
+| Tab, Shift+Tab | Next thing, the one before |
+| Ctrl+arrows | Move the thing by one dot |
+| Page Up, Page Down | Farther away or nearer; in the running levels higher or lower |
+| Comma, Period | Another kind of thing |
+| N, Delete, U | New one like the chosen one, take away, undo |
+| Home, End | Look into another lane; in the running levels another way |
+| Enter | Play the level with the changes, saved or not |
+| S | Save |
+| Escape | Back to the game |
+
+Red marks are actors, blue ones objects, green ones effects and pickups, grey ones have no picture of their own. Many things go down to the ground when the level starts, so a picture may stand below its mark. Saving writes `things.txt` into the mod that is on, or into a new mod `my-mod` that is switched on; the version before is kept as `things.bak`. The shape of the ground cannot be changed here.
+
 ## HD graphics: the folder `data-hd`
 
 When there is a folder `data-hd` beside the program, F2 has the switch "HD graphics". The game then draws 1280x960 dots in full colour. How it plays does not change, and you can switch at any time; the switch counts at once, without OK.
@@ -184,7 +221,8 @@ Film 26, the first at the start, is not on the CD; the game shows it if you add 
 | src/menu.rs | Menus, story cards, tally, credits, demos and the order they run in |
 | src/audio.rs | Mixer, speech, music |
 | src/film.rs | Films |
-| src/folder.rs, plan.rs, story.txt | The folder `data`, the order of the story |
+| src/folder.rs, plan.rs, story.txt | The folder `data`, mods, the order of the story |
+| src/editor.rs | The level editor |
 | src/data.rs, map.rs, render.rs | File formats, level maps, the 320x240 renderer |
 | src/hd.rs | The HD picture, drawn beside the small one by the same calls |
 | src/level.rs, ent.rs, ais.rs, js.rs | What every level offers; things of a level; number rules taken over from JavaScript |

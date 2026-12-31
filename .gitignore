@@ -9,6 +9,7 @@
 *.cue
 data/
 data-hd/
+mods/
 films/
 payload/
 out/

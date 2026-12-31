@@ -11,7 +11,7 @@ const PAD_NAMES: [&str; 6] = ["Sword", "Jump", "Punch", "Power Punch", "Weapon",
 /// Buttons of a pad before anything is chosen, in the order of PADS: numbers as in a browser, see `BUTTONS` in main.rs
 pub const USUAL: [u32; 6] = [1, 4, 8, 2, 0x10, 0x20];
 /// 00436cf0: keys that cannot be chosen
-fn refused(c: &str) -> bool { matches!(c, "Space" | "Enter" | "NumpadEnter" | "Tab" | "NumpadClear" | "Help" | "NumLock" | "PrintScreen" | "F1" | "F2" | "F3" | "F10" | "ShiftLeft" | "ShiftRight" | "ControlLeft" | "ControlRight" | "AltLeft" | "AltRight") || c.len() > 24 || !c.bytes().all(|b| b.is_ascii_alphanumeric()) || c.is_empty() }
+fn refused(c: &str) -> bool { matches!(c, "Space" | "Enter" | "NumpadEnter" | "Tab" | "NumpadClear" | "Help" | "NumLock" | "PrintScreen" | "F1" | "F2" | "F3" | "F4" | "F10" | "ShiftLeft" | "ShiftRight" | "ControlLeft" | "ControlRight" | "AltLeft" | "AltRight") || c.len() > 24 || !c.bytes().all(|b| b.is_ascii_alphanumeric()) || c.is_empty() }
 /// 00436cf0. shortcut: signs as on an American keyboard, keep the sign with the setting if others are wanted
 fn shown(c: &str) -> String {
     match c { "" => "None", "Backspace" => "BackSpace", "NumpadMultiply" => "PadMul", "NumpadAdd" => "PadAdd", "NumpadSubtract" => "PadSub", "NumpadDecimal" => "PadDec", "NumpadDivide" => "PadDiv", "Semicolon" => ";", "Equal" => "=", "Comma" => ",", "Minus" => "-", "Period" => ".", "Slash" => "/", "Backquote" => "`", "BracketLeft" => "[", "Backslash" => "\\", "BracketRight" => "]", "Quote" => "'", _ => { for p in ["Key", "Digit", "Arrow"] { if let Some(r) = c.strip_prefix(p) { return r.into(); } } return c.replace("Numpad", "Pad"); } }.into()
@@ -27,7 +27,7 @@ pub fn joystick(pads: &[Pad], joy: i32) -> Option<Pad> { pads.iter().find(|p| p.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page { Help, Restart, Options, Keys, Pads }
 #[derive(Clone, Copy, PartialEq)]
-enum Do { Nothing, Level(i32), Close, Ok, Go(Page, usize), Ask(usize), ResetKeys, KeysOn, OtherPad, Sfx, Music, Volume, Hd, Difficulty, Lives }
+enum Do { Nothing, Level(i32), Close, Ok, Go(Page, usize), Ask(usize), ResetKeys, KeysOn, OtherPad, Sfx, Music, Volume, Hd, Difficulty, Lives, AllLevels, Mod }
 struct Row { text: String, value: String, act: Do, on: bool }
 /// What the window that was just used wants done
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,16 +39,16 @@ pub struct Ui { pub page: Option<Page>, row: usize, draft: Option<Settings>, ask
 impl Ui {
     pub fn busy(&self) -> bool { self.page.is_some() }
     pub fn help(&mut self) { self.page = Some(Page::Help); self.row = 0; }
-    /// A level can be chosen once it has been reached at the difficulty that is set
     pub fn restart(&mut self, f: &Flow) { if f.at_menu() { self.page = Some(Page::Restart); self.row = 0; } }
     pub fn options(&mut self, f: &mut Flow, pads: &[Pad]) { f.config.difficulty = f.difficulty; /* 00409620: that of the last password or demo */ let mut d = f.config.clone(); if joystick(pads, d.joy).is_some() && d.pad.is_none() { d.pad = Some(USUAL); } self.draft = Some(d); self.asking = None; self.page = Some(Page::Options); self.row = 0; }
     fn rows(&self, f: Option<&Flow>, pads: &[Pad]) -> Vec<Row> {
         let row = |text: &str, value: String, act| Row { text: text.into(), value, act, on: true }; let one = |text: String, act| Row { text, value: String::new(), act, on: true }; let menu = f.is_some_and(|f| f.at_menu());
         let (Some(page), draft) = (self.page, &self.draft) else { return vec![] };
         match (page, draft, f) {
-            (Page::Restart, _, Some(f)) => { let top = f.config.unlocked[f.config.difficulty as usize]; f.files.plan.stages.iter().map(|s| Row { on: top >= s.level && f.have.contains(&s.level), ..one(s.name.clone(), Do::Level(s.level)) }).chain([one("Cancel".into(), Do::Close)]).collect() }
+            (Page::Restart, _, Some(f)) => { f.files.plan.stages.iter().map(|s| Row { on: f.open(s.level), ..one(s.name.clone(), Do::Level(s.level)) }).chain([one("Cancel".into(), Do::Close)]).collect() }
             (Page::Options, Some(d), _) => vec![one("Keyboard".into(), Do::Go(Page::Keys, 0)), one("GamePad".into(), Do::Go(Page::Pads, 0)), one(format!("Sounds are {}", on(d.sfx)), Do::Sfx), one(format!("Music is {}", on(d.music)), Do::Music), row("Sound Volume", format!("- {} +", (d.volume * 100 + 8191) / 16383), Do::Volume), Row { on: hd::folder(), ..one(format!("HD graphics are {}", on(d.hd && hd::folder())), Do::Hd) },
-                Row { on: menu, ..one(format!("{} Difficulty", ["Beginner", "Medium", "Herculean"][d.difficulty as usize]), Do::Difficulty) }, Row { on: menu, ..one(format!("{} Lives", ["Two", "Three", "Four"][d.lives as usize - 2]), Do::Lives) }, one("OK".into(), Do::Ok), one("Cancel".into(), Do::Close)],
+                Row { on: menu, ..one(format!("{} Difficulty", ["Beginner", "Medium", "Herculean"][d.difficulty as usize]), Do::Difficulty) }, Row { on: menu, ..one(format!("{} Lives", ["Two", "Three", "Four"][d.lives as usize - 2]), Do::Lives) },
+                one(format!("All levels are {}", if d.all_levels { "open" } else { "as reached" }), Do::AllLevels), Row { on: menu && f.is_some_and(|f| !f.mods.is_empty()), ..row("Mod", if d.extra.is_empty() { "None".into() } else { d.extra.chars().take(20).collect() }, Do::Mod) }, one("OK".into(), Do::Ok), one("Cancel".into(), Do::Close)],
             (Page::Keys, Some(d), _) => NAMES.iter().enumerate().map(|(i, n)| row(n, if self.asking.is_some_and(|a| a.0 == i) { "Press a key".into() } else { shown(&d.keys[i]) }, Do::Ask(i))).chain([one("Reset Keys".into(), Do::ResetKeys), one(format!("Keys are {}", on(d.keys_on)), Do::KeysOn), one("Back".into(), Do::Go(Page::Options, 0))]).collect(),
             (Page::Pads, Some(d), _) => {
                 let mut r = vec![]; if let (Some(p), Some(m)) = (joystick(pads, d.joy), d.pad) { if pads.len() > 1 { r.push(one("Use another gamepad".into(), Do::OtherPad)); } r.push(Row { on: false, ..one(format!("Joy {}", p.index + 1), Do::Nothing) }); for (i, n) in PAD_NAMES.iter().enumerate() { let l: Vec<String> = (0..28).filter(|b| m[i] >> b & 1 != 0).map(|b| (b + 1).to_string()).collect(); r.push(row(n, if self.asking.is_some_and(|a| a.0 == i) { "Press buttons".into() } else if l.is_empty() { "None".into() } else { l.join("+") }, Do::Ask(i))); } }
@@ -75,12 +75,13 @@ impl Ui {
                 (Do::Close, _) => return self.close(),
                 (Do::Go(p, r), _) => self.go(p, r),
                 (Do::Ask(n), _) => self.asking = Some((n, 0)),
-                (Do::Ok, _) => { if let (Some(f), Some(mut d)) = (f, self.draft.take()) { let menu = f.at_menu(); if !menu { d.difficulty = f.config.difficulty; d.lives = f.config.lives; } d.unlocked = f.config.unlocked; f.config = d; if menu { f.settle(); } self.close(); return Act::Changed; } return self.close(); }
+                (Do::Ok, _) => { if let (Some(f), Some(mut d)) = (f, self.draft.take()) { let menu = f.at_menu(); if !menu { d.difficulty = f.config.difficulty; d.lives = f.config.lives; d.extra = f.config.extra.clone(); } d.unlocked = f.config.unlocked; f.config = d; if menu { f.settle(); } self.close(); return Act::Changed; } return self.close(); }
                 (Do::ResetKeys, Some(d)) => d.keys = KEYS.map(|k| k.1.into()),
                 (Do::KeysOn, Some(d)) => d.keys_on = !d.keys_on,
                 (Do::OtherPad, Some(d)) => if let Some(p) = joystick(pads, d.joy) { let i = pads.iter().position(|q| q.index == p.index).unwrap_or(0); d.joy = pads[(i + 1) % pads.len()].index.clamp(0, 15); d.pad = Some(USUAL); },
                 (Do::Sfx, Some(d)) => d.sfx = !d.sfx, (Do::Music, Some(d)) => d.music = !d.music, (Do::Hd, Some(d)) => { d.hd = !d.hd; if let Some(f) = f { f.config.hd = d.hd; } return Act::Changed; } // counts at once, also without OK
                 (Do::Difficulty, Some(d)) => d.difficulty = (d.difficulty + 1) % 3, (Do::Lives, Some(d)) => d.lives = if d.lives > 3 { 2 } else { d.lives + 1 },
+                (Do::AllLevels, Some(d)) => d.all_levels = !d.all_levels, (Do::Mod, Some(d)) => if let Some(f) = f { d.extra = match f.mods.iter().position(|m| *m == d.extra) { Some(i) => f.mods.get(i + 1).cloned().unwrap_or_default(), None => f.mods.first().cloned().unwrap_or_default() }; },
                 _ => {}
             } }
             _ => {}
@@ -98,12 +99,12 @@ impl Ui {
         let head = match page { Page::Help => "Help", Page::Restart => "Restart Level", Page::Options => "Options", Page::Keys => "Keyboard", Page::Pads => "GamePad" }; font.big(px, (W - font.width(head)) / 2, 10, head, GOLD); let mut y = 34;
         if page == Page::Help {
             let k = f.map_or(Settings::default().keys, |f| f.config.keys.clone()); let keys: Vec<String> = NAMES.iter().zip(&k).map(|(n, k)| format!("{n}: {}", shown(k))).collect();
-            for t in [keys.join(". ") + ".", "Walk into the boulder to lift it; the sword key puts it down, Up and the sword key throws it into the screen. Down crouches, or makes a ground pound near the top of a jump. Hold the power punch key for a full one. Escape, Space or Enter pauses a level. In menus, choose with the arrows and confirm with Space, Enter or jump.".into(), "F1 Help, F2 Options, F3 Restart Level (in the main menu), Alt+Enter full screen.".into(), "HERCULES. The game is copyright Disney Interactive 1997; this program holds none of its files.".into()] { y = small_lines(px, 10, y, &t, WHITE) + 5; }
+            for t in [keys.join(". ") + ".", "Walk into the boulder to lift it; the sword key puts it down, Up and the sword key throws it into the screen. Down crouches, or makes a ground pound near the top of a jump. Hold the power punch key for a full one. Escape, Space or Enter pauses a level. In menus, choose with the arrows and confirm with Space, Enter or jump.".into(), "F1 Help, F2 Options, F3 Restart Level (in the main menu), F4 level editor (in a level), Alt+Enter full screen.".into(), "HERCULES. The game is copyright Disney Interactive 1997; this program holds none of its files.".into()] { y = small_lines(px, 10, y, &t, WHITE) + 5; }
         }
         let row = self.row.min(rows.len().saturating_sub(1)); let mark = if rows.get(row).is_some_and(|r| r.on) { row } else { rows.iter().position(|r| r.on).unwrap_or(row) };
         for (i, r) in rows.iter().enumerate() { let c = if !r.on { GREY } else if i == mark { GOLD } else { WHITE }; if i == mark { font.big(px, 24, y, ">", GOLD); } font.big(px, 40, y, &r.text, c); if !r.value.is_empty() { font.big(px, 40.max(180), y, &r.value, c); } y += 15; }
         if let (Some(Row { act: Do::Level(l), on: true, .. }), Some(f)) = (rows.get(mark), f) { if let Some(code) = f.password_of(*l) { font.big(px, 210 - font.width("Password") / 2, 74, "Password", WHITE); vases(px, f, 138, 136, code, 15); } }
-        let note = match page { Page::Options if !f.is_some_and(|f| f.at_menu()) => "Difficulty and lives are only available during the Title's main menu.", Page::Options => "Music needs a recording of audio track 2 of the game CD, as TRACK2.WAV beside the game files.", Page::Pads if rows.len() < 2 => "No gamepad found. Press a button on it and open this window again.", Page::Pads if self.asking.is_some() => "SPACE clears the button selection.", _ => "" }; small_lines(px, 10, y + 4, note, WHITE);
+        let note = match page { Page::Options if !f.is_some_and(|f| f.at_menu()) => "Difficulty, lives and mods are only available during the Title's main menu.", Page::Options => "Music needs a recording of audio track 2 of the game CD, as TRACK2.WAV beside the game files.", Page::Pads if rows.len() < 2 => "No gamepad found. Press a button on it and open this window again.", Page::Pads if self.asking.is_some() => "SPACE clears the button selection.", _ => "" }; small_lines(px, 10, y + 4, note, WHITE);
     }
 }
 
@@ -123,7 +124,7 @@ pub const GOLD: u32 = 0xffc020;
 pub const GREY: u32 = 0x707070;
 /// Real dots in one of the 320 x 240, each way: 1, or more for an HD picture
 pub fn size(px: &[u32]) -> i32 { (px.len() as i32 / (W * H)).isqrt() }
-fn dot(px: &mut [u32], x: i32, y: i32, c: u32) { if (0..W).contains(&x) && (0..H).contains(&y) { let k = size(px); for j in 0..k { let o = ((y * k + j) * W * k + x * k) as usize; px[o..o + k as usize].fill(c); } } }
+pub fn dot(px: &mut [u32], x: i32, y: i32, c: u32) { if (0..W).contains(&x) && (0..H).contains(&y) { let k = size(px); for j in 0..k { let o = ((y * k + j) * W * k + x * k) as usize; px[o..o + k as usize].fill(c); } } }
 /// 5 x 7 dots, column by column, lowest bit on top; from the space on. For what the game's own lettering lacks, and for messages before its files are read
 const DOTS: [[u8; 5]; 95] = [[0, 0, 0, 0, 0], [0, 0, 95, 0, 0], [0, 7, 0, 7, 0], [20, 127, 20, 127, 20], [36, 42, 127, 42, 18], [35, 19, 8, 100, 98], [54, 73, 86, 32, 80], [0, 0, 7, 0, 0], [0, 28, 34, 65, 0], [0, 65, 34, 28, 0], [42, 28, 127, 28, 42], [8, 8, 62, 8, 8], [0, 128, 112, 48, 0], [8, 8, 8, 8, 8], [0, 0, 96, 96, 0], [32, 16, 8, 4, 2],
     [62, 81, 73, 69, 62], [0, 66, 127, 64, 0], [114, 73, 73, 73, 70], [33, 65, 73, 77, 51], [24, 20, 18, 127, 16], [39, 69, 69, 69, 57], [60, 74, 73, 73, 49], [65, 33, 17, 9, 7], [54, 73, 73, 73, 54], [70, 73, 73, 41, 30], [0, 0, 20, 0, 0], [0, 64, 52, 0, 0], [0, 8, 20, 34, 65], [20, 20, 20, 20, 20], [0, 65, 34, 20, 8], [2, 1, 89, 9, 6], [62, 65, 93, 89, 78],
