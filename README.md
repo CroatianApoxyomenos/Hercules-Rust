@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/CroatianApoxyomenos/Hercules-Rust?color=blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.2.0-blue" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white" alt="Platform: Windows 10 | 11">
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/made%20with-Rust-orange?logo=rust&logoColor=white" alt="Made with Rust"></a>
   <a href="https://github.com/CroatianApoxyomenos/Hercules-Rust/commits/main"><img src="https://img.shields.io/github/last-commit/CroatianApoxyomenos/Hercules-Rust" alt="Last commit"></a>

@@ -1,6 +1,6 @@
 ; Makes dist\Hercules-Rust-<version>-setup.exe with Inno Setup 6. Holds no files of the original game: it copies them from the player's own copy.
 ;   cargo build --release, then ISCC /DRustDoc=<folder share\doc\rust of the Rust toolchain> release.iss
-#define Version "0.1.0"
+#define Version "0.2.0"
 [Setup]
 AppId=HerculesInRust
 AppName=Hercules in Rust
